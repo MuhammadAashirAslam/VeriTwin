@@ -1,0 +1,100 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "veritwin"
+version = "0.1.0"
+description = "Local-first, SQLite-backed stateful SaaS twins, chaos testing, and cut-point replay for AI agents."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [
+    { name = "Muhammad Aashir Aslam", email = "aashiraslam716@gmail.com" },
+]
+keywords = ["ai-agents", "testing", "sandbox", "sqlite", "mcp", "digital-twins"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "orjson>=3.10,<4.0",
+    "pydantic>=2.9,<3.0",
+    "pyyaml>=6.0,<7.0",
+    "rich>=13.9,<15.0",
+    "typer>=0.12,<1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx>=0.27,<1.0",
+    "pyright>=1.1.385",
+    "pytest>=8.3,<10.0",
+    "pytest-asyncio>=0.24,<2.0",
+    "pytest-cov>=5.0,<8.0",
+    "ruff>=0.7,<1.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.27,<1.0",
+    "pyright>=1.1.385",
+    "pytest>=8.3,<10.0",
+    "pytest-asyncio>=0.24,<2.0",
+    "pytest-cov>=5.0,<8.0",
+    "ruff>=0.7,<1.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/MuhammadAashirAslam/VeriTwin"
+Repository = "https://github.com/MuhammadAashirAslam/VeriTwin"
+Issues = "https://github.com/MuhammadAashirAslam/VeriTwin/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/veritwin"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests", "benchmarks"]
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "SIM",
+    "RUF",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["veritwin"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+venvPath = "."
+venv = ".venv"
+include = ["src", "tests"]
+typeCheckingMode = "standard"
+reportUnusedImport = "error"
+reportUnusedVariable = "error"
+reportIncompatibleMethodOverride = "error"
+reportIncompatibleVariableOverride = "error"
+reportMissingParameterType = "error"
+reportUnnecessaryTypeIgnoreComment = "error"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra"
