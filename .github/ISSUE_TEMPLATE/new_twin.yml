@@ -1,0 +1,35 @@
+name: New SaaS Twin Plugin
+description: Propose a new stateful local SaaS twin under src/veritwin/twins/<service>/.
+title: "[Twin]: "
+labels: ["twin-plugin"]
+body:
+  - type: input
+    id: service
+    attributes:
+      label: Service Name
+      description: Lowercase identifier for the twin plugin (e.g. slack, linear, shopify).
+      placeholder: "slack"
+    validations:
+      required: true
+  - type: textarea
+    id: endpoints
+    attributes:
+      label: Target Endpoints & State Machine
+      description: Core REST routes, SQLite tables, and business invariants to emulate.
+    validations:
+      required: true
+  - type: textarea
+    id: mcp_tools
+    attributes:
+      label: MCP Tool Specs
+      description: Key read and write tools exposed over MCP.
+    validations:
+      required: false
+  - type: input
+    id: sdk
+    attributes:
+      label: Official SDK / Client Verification
+      description: Which official SDK or client should work unmodified against this twin?
+      placeholder: "slack-sdk, curl"
+    validations:
+      required: false

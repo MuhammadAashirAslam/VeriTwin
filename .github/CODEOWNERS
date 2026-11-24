@@ -1,0 +1,8 @@
+# Default repository owners
+* @MuhammadAashirAslam
+
+# Core engine, plugin contracts, and governance
+/src/veritwin/core/ @MuhammadAashirAslam
+/src/veritwin/twins/_conformance/ @MuhammadAashirAslam
+/.github/ @MuhammadAashirAslam
+/pyproject.toml @MuhammadAashirAslam
