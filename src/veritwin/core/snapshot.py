@@ -230,13 +230,14 @@ class SQLiteSnapshotStore:
         self._conn.execute("PRAGMA foreign_keys = ON;")
 
         branch_info = self._branches[self._active_branch]
-        self._branches[self._active_branch] = BranchInfo(
-            name=branch_info.name,
-            head_snapshot_id=snapshot_id,
-            created_from_snapshot_id=branch_info.created_from_snapshot_id,
-            created_at_ns=branch_info.created_at_ns,
-        )
-        self._save_manifest()
+        if branch_info.head_snapshot_id != snapshot_id:
+            self._branches[self._active_branch] = BranchInfo(
+                name=branch_info.name,
+                head_snapshot_id=snapshot_id,
+                created_from_snapshot_id=branch_info.created_from_snapshot_id,
+                created_at_ns=branch_info.created_at_ns,
+            )
+            self._save_manifest()
 
         return (time.perf_counter_ns() - start_ns) / 1_000_000.0
 
@@ -323,8 +324,12 @@ class SQLiteSnapshotStore:
         if branch_info.head_snapshot_id is None:
             raise BranchError(f"Branch {name!r} has no head snapshot to restore.")
 
+        branch_changed = self._active_branch != name
         self._active_branch = name
-        return self.restore(branch_info.head_snapshot_id)
+        latency_ms = self.restore(branch_info.head_snapshot_id)
+        if branch_changed:
+            self._save_manifest()
+        return latency_ms
 
     def delete_branch(self, name: str) -> None:
         """Delete a non-default, non-active branch without removing underlying snapshot blobs."""

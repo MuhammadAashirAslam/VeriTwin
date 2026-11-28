@@ -48,3 +48,6 @@ jobs:
 
       - name: Run pytest with coverage
         run: uv run --python ${{ matrix.python-version }} pytest -v --cov=veritwin
+
+      - name: Run snapshot latency P95 gate
+        run: uv run --python ${{ matrix.python-version }} python benchmarks/snapshot_latency.py --assert-p95-ms 10
