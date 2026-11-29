@@ -14,6 +14,8 @@ from typing import Any, Protocol, Self
 
 import orjson
 
+from veritwin.core.diff import RowChange, SQLiteRowDiffEngine, StateDiff
+
 DEFAULT_BRANCH = "main"
 _BRANCH_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/-]*$")
 
@@ -67,6 +69,13 @@ class SnapshotBackend(Protocol):
     def snapshot(self, label: str = "") -> SnapshotHandle: ...
 
     def restore(self, snapshot_id: str) -> float: ...
+
+    def diff(
+        self,
+        before_id: str,
+        after_id: str,
+        tables: list[str] | None = None,
+    ) -> StateDiff: ...
 
     def list_snapshots(self) -> list[SnapshotHandle]: ...
 
@@ -240,6 +249,29 @@ class SQLiteSnapshotStore:
             self._save_manifest()
 
         return (time.perf_counter_ns() - start_ns) / 1_000_000.0
+
+    def diff(
+        self,
+        before_id: str,
+        after_id: str,
+        tables: list[str] | None = None,
+    ) -> StateDiff:
+        """Compute row-level state diff between two captured snapshots."""
+        before_conn = self.open_snapshot_connection(before_id)
+        try:
+            after_conn = self.open_snapshot_connection(after_id)
+            try:
+                return SQLiteRowDiffEngine().diff_connections(
+                    before_conn,
+                    after_conn,
+                    from_snapshot=before_id,
+                    to_snapshot=after_id,
+                    tables=tables,
+                )
+            finally:
+                after_conn.close()
+        finally:
+            before_conn.close()
 
     def get_snapshot(self, snapshot_id: str) -> SnapshotHandle:
         """Look up a snapshot handle by its unique ID."""
@@ -454,10 +486,12 @@ __all__ = [
     "BranchError",
     "BranchInfo",
     "BranchNotFoundError",
+    "RowChange",
     "SQLiteSnapshotStore",
     "SnapshotBackend",
     "SnapshotError",
     "SnapshotHandle",
     "SnapshotNotFoundError",
+    "StateDiff",
     "configure_sqlite_connection",
 ]

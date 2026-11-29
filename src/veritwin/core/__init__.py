@@ -10,6 +10,12 @@ from veritwin.core.contracts import (
     MCPToolSpec,
     TwinMeta,
 )
+from veritwin.core.diff import (
+    DiffEngine,
+    RowChange,
+    SQLiteRowDiffEngine,
+    StateDiff,
+)
 from veritwin.core.registry import (
     TWIN_ENTRYPOINT_GROUP,
     TwinAlreadyRegisteredError,
@@ -43,13 +49,17 @@ __all__ = [
     "BranchError",
     "BranchInfo",
     "BranchNotFoundError",
+    "DiffEngine",
     "MCPToolHandler",
     "MCPToolSpec",
+    "RowChange",
+    "SQLiteRowDiffEngine",
     "SQLiteSnapshotStore",
     "SnapshotBackend",
     "SnapshotError",
     "SnapshotHandle",
     "SnapshotNotFoundError",
+    "StateDiff",
     "TwinAlreadyRegisteredError",
     "TwinConflictError",
     "TwinMeta",
