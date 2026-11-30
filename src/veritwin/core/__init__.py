@@ -12,9 +12,15 @@ from veritwin.core.contracts import (
 )
 from veritwin.core.diff import (
     DiffEngine,
+    EvaluationReport,
+    InvariantEvaluator,
+    InvariantResult,
+    InvariantRule,
+    InvariantRuleType,
     RowChange,
     SQLiteRowDiffEngine,
     StateDiff,
+    matches_where,
 )
 from veritwin.core.registry import (
     TWIN_ENTRYPOINT_GROUP,
@@ -50,6 +56,11 @@ __all__ = [
     "BranchInfo",
     "BranchNotFoundError",
     "DiffEngine",
+    "EvaluationReport",
+    "InvariantEvaluator",
+    "InvariantResult",
+    "InvariantRule",
+    "InvariantRuleType",
     "MCPToolHandler",
     "MCPToolSpec",
     "RowChange",
@@ -68,4 +79,5 @@ __all__ = [
     "TwinRegistryError",
     "configure_sqlite_connection",
     "default_registry",
+    "matches_where",
 ]

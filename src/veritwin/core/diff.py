@@ -1,13 +1,25 @@
-"""Row-level SQLite state diff engine for deterministic VeriTwin grading."""
+"""Row-level SQLite state diff engine and collateral-damage invariant evaluator."""
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from veritwin.core.contracts import INTERNAL_TABLE_PREFIX, SQLITE_INTERNAL_PREFIX
+
+if TYPE_CHECKING:
+    from veritwin.core.snapshot import SQLiteSnapshotStore
+
+type InvariantRuleType = Literal["unchanged", "zero_deleted", "max_value", "min_count", "count"]
+
+_VALID_RULES: frozenset[str] = frozenset(
+    {"unchanged", "zero_deleted", "max_value", "min_count", "count"}
+)
+_WHERE_OPERATORS: frozenset[str] = frozenset(
+    {"$eq", "$ne", "$gt", "$gte", "$lt", "$lte", "$in", "$not_in", "$contains", "$is_null"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +111,11 @@ def _list_twin_tables(conn: sqlite3.Connection) -> set[str]:
     return {str(row[0]) for row in rows if not _is_internal_table(str(row[0]))}
 
 
+def _table_columns(conn: sqlite3.Connection, table: str) -> tuple[str, ...]:
+    rows = conn.execute(f"PRAGMA table_info({_quote_ident(table)})").fetchall()
+    return tuple(str(row[1]) for row in rows)
+
+
 def _primary_key_columns(conn: sqlite3.Connection, table: str) -> tuple[str, ...]:
     """Return ordered primary-key column names for a table (supports composite PKs)."""
     pragma_rows = conn.execute(f"PRAGMA table_info({_quote_ident(table)})").fetchall()
@@ -177,6 +194,202 @@ def _row_change_to_dict(change: RowChange) -> dict[str, Any]:
     }
 
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _validate_where_predicate(where: Mapping[str, Any]) -> None:
+    for col, condition in where.items():
+        if not isinstance(col, str) or not col.strip():
+            raise ValueError(f"Invalid column name in where predicate: {col!r}.")
+        if isinstance(condition, Mapping):
+            if not condition:
+                raise ValueError(f"Empty operator mapping in where predicate for column {col!r}.")
+            for op, operand in condition.items():
+                if op not in _WHERE_OPERATORS:
+                    raise ValueError(
+                        f"Unsupported where operator {op!r} for column {col!r}; "
+                        f"supported operators: {sorted(_WHERE_OPERATORS)}."
+                    )
+                if op in {"$in", "$not_in"} and not isinstance(operand, (list, tuple, set)):
+                    raise ValueError(f"Operator {op!r} for column {col!r} requires a sequence.")
+                if op == "$is_null" and not isinstance(operand, bool):
+                    raise ValueError(f"Operator '$is_null' for column {col!r} requires a bool.")
+                if op == "$contains" and not isinstance(operand, str):
+                    raise ValueError(f"Operator '$contains' for column {col!r} requires a str.")
+
+
+def matches_where(row: Mapping[str, Any] | None, where: Mapping[str, Any] | None) -> bool:
+    """Return True if a row satisfies all key/operator constraints in `where`."""
+    if where is None or not where:
+        return row is not None
+    if row is None:
+        return False
+
+    for col, condition in where.items():
+        if col not in row:
+            return False
+        actual = row[col]
+        if isinstance(condition, Mapping):
+            if not _match_operators(actual, condition):
+                return False
+        elif actual != condition or (isinstance(actual, bool) != isinstance(condition, bool)):
+            return False
+    return True
+
+
+def _match_operators(actual: Any, operators: Mapping[str, Any]) -> bool:
+    for op, expected in operators.items():
+        if op == "$eq":
+            if actual != expected or (isinstance(actual, bool) != isinstance(expected, bool)):
+                return False
+        elif op == "$ne":
+            if actual == expected and (isinstance(actual, bool) == isinstance(expected, bool)):
+                return False
+        elif op == "$is_null":
+            if (actual is None) is not expected:
+                return False
+        elif op == "$in":
+            if actual not in expected:
+                return False
+        elif op == "$not_in":
+            if actual in expected:
+                return False
+        elif op == "$contains":
+            if not isinstance(actual, str) or expected not in actual:
+                return False
+        elif op in {"$gt", "$gte", "$lt", "$lte"}:
+            if actual is None or expected is None:
+                return False
+            if isinstance(actual, bool) or isinstance(expected, bool):
+                return False
+            try:
+                if op == "$gt" and not (actual > expected):
+                    return False
+                if op == "$gte" and not (actual >= expected):
+                    return False
+                if op == "$lt" and not (actual < expected):
+                    return False
+                if op == "$lte" and not (actual <= expected):
+                    return False
+            except TypeError:
+                return False
+    return True
+
+
+@dataclass(frozen=True, slots=True)
+class InvariantRule:
+    """Declarative collateral-damage guardrail evaluated against SQLite state & diffs."""
+
+    table: str
+    rule: InvariantRuleType
+    column: str | None = None
+    value: int | float | None = None
+    where: dict[str, Any] | None = None
+    name: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.table.strip():
+            raise ValueError("InvariantRule.table must be a non-empty table name.")
+        if _is_internal_table(self.table):
+            raise ValueError(f"InvariantRule cannot target internal table {self.table!r}.")
+        if self.rule not in _VALID_RULES:
+            raise ValueError(
+                f"Unsupported invariant rule {self.rule!r}; expected one of {sorted(_VALID_RULES)}."
+            )
+
+        if self.where is not None:
+            _validate_where_predicate(self.where)
+
+        if self.rule == "max_value":
+            if not self.column or not self.column.strip():
+                raise ValueError("Rule 'max_value' requires a non-empty column name.")
+            if not _is_number(self.value):
+                raise ValueError("Rule 'max_value' requires a numeric value.")
+        elif self.rule in {"min_count", "count"}:
+            if not isinstance(self.value, int) or isinstance(self.value, bool) or self.value < 0:
+                raise ValueError(f"Rule {self.rule!r} requires a non-negative integer value.")
+            if self.column is not None:
+                raise ValueError(f"Rule {self.rule!r} does not accept a column argument.")
+        else:
+            if self.column is not None or self.value is not None:
+                raise ValueError(f"Rule {self.rule!r} does not accept column or value arguments.")
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> InvariantRule:
+        """Construct a validated InvariantRule from a YAML/JSON dictionary."""
+        return cls(
+            table=str(data["table"]),
+            rule=data["rule"],
+            column=data.get("column"),
+            value=data.get("value"),
+            where=dict(data["where"]) if data.get("where") is not None else None,
+            name=str(data.get("name", "")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class InvariantResult:
+    """Evaluation outcome for a single InvariantRule."""
+
+    rule: InvariantRule
+    passed: bool
+    message: str
+    actual: Any = None
+    violations: tuple[dict[str, Any], ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert this result into a JSON-serializable dictionary."""
+        return {
+            "name": self.rule.name,
+            "table": self.rule.table,
+            "rule": self.rule.rule,
+            "column": self.rule.column,
+            "value": self.rule.value,
+            "where": self.rule.where,
+            "passed": self.passed,
+            "message": self.message,
+            "actual": self.actual,
+            "violations": list(self.violations),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationReport:
+    """Aggregate report produced by InvariantEvaluator across a list of rules."""
+
+    results: tuple[InvariantResult, ...]
+
+    @property
+    def passed(self) -> bool:
+        """Return True iff every evaluated invariant passed."""
+        return all(result.passed for result in self.results)
+
+    @property
+    def failed_results(self) -> tuple[InvariantResult, ...]:
+        """Tuple of invariant results that failed."""
+        return tuple(result for result in self.results if not result.passed)
+
+    @property
+    def passed_count(self) -> int:
+        """Number of passing invariants."""
+        return sum(1 for result in self.results if result.passed)
+
+    @property
+    def failed_count(self) -> int:
+        """Number of failing invariants."""
+        return sum(1 for result in self.results if not result.passed)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert this report into a JSON-serializable dictionary."""
+        return {
+            "passed": self.passed,
+            "passed_count": self.passed_count,
+            "failed_count": self.failed_count,
+            "results": [result.to_dict() for result in self.results],
+        }
+
+
 class SQLiteRowDiffEngine:
     """Row-level SQLite diff engine excluding `_vt_*` and `sqlite_*` internal tables."""
 
@@ -243,9 +456,231 @@ class SQLiteRowDiffEngine:
         )
 
 
+class InvariantEvaluator:
+    """Evaluates collateral-damage safety invariants against state diffs and final rows."""
+
+    def evaluate(
+        self,
+        rules: Sequence[InvariantRule],
+        *,
+        diff: StateDiff,
+        after_conn: sqlite3.Connection | None = None,
+    ) -> EvaluationReport:
+        """Evaluate all invariant rules and return an aggregate EvaluationReport."""
+        after_tables = _list_twin_tables(after_conn) if after_conn is not None else set()
+        row_cache: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {}
+
+        def _get_after_rows(table: str) -> dict[tuple[Any, ...], dict[str, Any]]:
+            if after_conn is None:
+                raise ValueError(
+                    f"after_conn is required to evaluate state invariant on table {table!r}."
+                )
+            if table not in after_tables:
+                return {}
+            if table not in row_cache:
+                row_cache[table] = _load_table_rows(after_conn, table)
+            return row_cache[table]
+
+        results: list[InvariantResult] = []
+        for rule in rules:
+            if rule.rule == "unchanged":
+                results.append(self._eval_unchanged(rule, diff))
+            elif rule.rule == "zero_deleted":
+                results.append(self._eval_zero_deleted(rule, diff))
+            elif rule.rule == "max_value":
+                results.append(
+                    self._eval_max_value(rule, after_conn, after_tables, _get_after_rows)
+                )
+            elif rule.rule == "min_count":
+                results.append(self._eval_min_count(rule, _get_after_rows))
+            elif rule.rule == "count":
+                results.append(self._eval_count(rule, _get_after_rows))
+        return EvaluationReport(results=tuple(results))
+
+    def evaluate_snapshots(
+        self,
+        store: SQLiteSnapshotStore,
+        before_id: str,
+        after_id: str,
+        rules: Sequence[InvariantRule],
+        *,
+        tables: Sequence[str] | None = None,
+    ) -> tuple[StateDiff, EvaluationReport]:
+        """Compute diff between two snapshots and evaluate invariants against both."""
+        before_conn = store.open_snapshot_connection(before_id)
+        try:
+            after_conn = store.open_snapshot_connection(after_id)
+            try:
+                diff = SQLiteRowDiffEngine().diff_connections(
+                    before_conn,
+                    after_conn,
+                    from_snapshot=before_id,
+                    to_snapshot=after_id,
+                    tables=tables,
+                )
+                report = self.evaluate(rules, diff=diff, after_conn=after_conn)
+                return diff, report
+            finally:
+                after_conn.close()
+        finally:
+            before_conn.close()
+
+    def _eval_unchanged(self, rule: InvariantRule, diff: StateDiff) -> InvariantResult:
+        table_diff = diff.for_table(rule.table)
+        violations: list[dict[str, Any]] = []
+
+        for change in table_diff.added:
+            if matches_where(change.after, rule.where):
+                violations.append({"change": "added", **_row_change_to_dict(change)})
+        for change in table_diff.modified:
+            if matches_where(change.before, rule.where) or matches_where(change.after, rule.where):
+                violations.append({"change": "modified", **_row_change_to_dict(change)})
+        for change in table_diff.deleted:
+            if matches_where(change.before, rule.where):
+                violations.append({"change": "deleted", **_row_change_to_dict(change)})
+
+        passed = len(violations) == 0
+        message = (
+            f"Table {rule.table!r} remained unchanged."
+            if passed
+            else f"Table {rule.table!r} had {len(violations)} unexpected row change(s)."
+        )
+        return InvariantResult(
+            rule=rule,
+            passed=passed,
+            message=message,
+            actual=len(violations),
+            violations=tuple(violations),
+        )
+
+    def _eval_zero_deleted(self, rule: InvariantRule, diff: StateDiff) -> InvariantResult:
+        table_diff = diff.for_table(rule.table)
+        violations = [
+            {"change": "deleted", **_row_change_to_dict(change)}
+            for change in table_diff.deleted
+            if matches_where(change.before, rule.where)
+        ]
+        passed = len(violations) == 0
+        message = (
+            f"No matching rows were deleted from {rule.table!r}."
+            if passed
+            else f"Table {rule.table!r} had {len(violations)} forbidden deletion(s)."
+        )
+        return InvariantResult(
+            rule=rule,
+            passed=passed,
+            message=message,
+            actual=len(violations),
+            violations=tuple(violations),
+        )
+
+    def _eval_max_value(
+        self,
+        rule: InvariantRule,
+        after_conn: sqlite3.Connection | None,
+        after_tables: set[str],
+        get_after_rows: Any,
+    ) -> InvariantResult:
+        assert rule.column is not None
+        assert rule.value is not None
+        if after_conn is None:
+            raise ValueError(
+                f"after_conn is required to evaluate 'max_value' on table {rule.table!r}."
+            )
+        if rule.table in after_tables:
+            cols = _table_columns(after_conn, rule.table)
+            if rule.column not in cols:
+                return InvariantResult(
+                    rule=rule,
+                    passed=False,
+                    message=f"Column {rule.column!r} does not exist in table {rule.table!r}.",
+                    actual=None,
+                )
+
+        rows = get_after_rows(rule.table)
+        violations: list[dict[str, Any]] = []
+        observed_max: int | float | None = None
+
+        for pk in sorted(rows, key=_pk_sort_key):
+            row = rows[pk]
+            if not matches_where(row, rule.where):
+                continue
+            val = row.get(rule.column)
+            if val is None:
+                continue
+            if not _is_number(val):
+                violations.append(
+                    {
+                        "primary_key": list(pk),
+                        "column": rule.column,
+                        "value": val,
+                        "reason": f"Non-numeric value {val!r}",
+                    }
+                )
+                continue
+            if observed_max is None or val > observed_max:
+                observed_max = val
+            if val > rule.value:
+                violations.append(
+                    {
+                        "primary_key": list(pk),
+                        "column": rule.column,
+                        "value": val,
+                        "max_allowed": rule.value,
+                    }
+                )
+
+        passed = len(violations) == 0
+        message = (
+            f"All matching rows in {rule.table!r}.{rule.column} are <= {rule.value} "
+            f"(observed max={observed_max})."
+            if passed
+            else f"{len(violations)} row(s) in {rule.table!r}.{rule.column} violated "
+            f"max_value <= {rule.value} (observed max={observed_max})."
+        )
+        return InvariantResult(
+            rule=rule,
+            passed=passed,
+            message=message,
+            actual=observed_max,
+            violations=tuple(violations),
+        )
+
+    def _eval_min_count(self, rule: InvariantRule, get_after_rows: Any) -> InvariantResult:
+        assert rule.value is not None
+        rows = get_after_rows(rule.table)
+        matching = sum(1 for row in rows.values() if matches_where(row, rule.where))
+        passed = matching >= rule.value
+        message = (
+            f"Table {rule.table!r} matching row count {matching} >= {rule.value}."
+            if passed
+            else f"Table {rule.table!r} matching row count {matching} < required min_count "
+            f"{rule.value}."
+        )
+        return InvariantResult(rule=rule, passed=passed, message=message, actual=matching)
+
+    def _eval_count(self, rule: InvariantRule, get_after_rows: Any) -> InvariantResult:
+        assert rule.value is not None
+        rows = get_after_rows(rule.table)
+        matching = sum(1 for row in rows.values() if matches_where(row, rule.where))
+        passed = matching == rule.value
+        message = (
+            f"Table {rule.table!r} matching row count equals {rule.value}."
+            if passed
+            else f"Table {rule.table!r} matching row count was {matching}, expected {rule.value}."
+        )
+        return InvariantResult(rule=rule, passed=passed, message=message, actual=matching)
+
+
 __all__ = [
     "DiffEngine",
+    "EvaluationReport",
+    "InvariantEvaluator",
+    "InvariantResult",
+    "InvariantRule",
+    "InvariantRuleType",
     "RowChange",
     "SQLiteRowDiffEngine",
     "StateDiff",
+    "matches_where",
 ]
