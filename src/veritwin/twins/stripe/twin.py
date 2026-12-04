@@ -29,7 +29,10 @@ from veritwin.twins.stripe.models import (
     paginate_rows,
     serialize_charge,
     serialize_customer,
+    serialize_event,
     serialize_payment_intent,
+    serialize_refund,
+    serialize_subscription,
     stripe_list_envelope,
     validate_stripe_auth,
 )
@@ -425,6 +428,414 @@ def _cancel_payment_intent_record(
     return pi_obj
 
 
+def _create_charge_record(conn: sqlite3.Connection, params: dict[str, Any]) -> dict[str, Any]:
+    if "amount" not in params:
+        raise StripeAPIError(
+            400,
+            "invalid_request_error",
+            "Missing required param: amount.",
+            code="parameter_missing",
+            param="amount",
+        )
+    amount = coerce_int(params["amount"], "amount")
+    if amount <= 0:
+        raise StripeAPIError(
+            400,
+            "invalid_request_error",
+            "Invalid positive integer for amount.",
+            code="parameter_invalid_integer",
+            param="amount",
+        )
+
+    raw_currency = params.get("currency")
+    if not raw_currency or not str(raw_currency).strip():
+        raise StripeAPIError(
+            400,
+            "invalid_request_error",
+            "Missing required param: currency.",
+            code="parameter_missing",
+            param="currency",
+        )
+    currency = str(raw_currency).strip().lower()
+
+    customer_id = params.get("customer")
+    if customer_id is not None and str(customer_id).strip() != "":
+        customer_id = str(customer_id)
+        _require_customer(conn, customer_id)
+    else:
+        customer_id = None
+
+    metadata = coerce_metadata(params.get("metadata"))
+    charge_id = str(params.get("id") or generate_stripe_id("ch"))
+    created = coerce_optional_int(params.get("created"), "created")
+    now = created if created is not None else _now_ts()
+
+    conn.execute(
+        "INSERT INTO stripe_charges "
+        "(id, customer_id, payment_intent_id, amount, amount_refunded, currency, status, "
+        "paid, refunded, description, metadata_json, created) "
+        "VALUES (?, ?, NULL, ?, 0, ?, 'succeeded', 1, 0, ?, ?, ?)",
+        (
+            charge_id,
+            customer_id,
+            amount,
+            currency,
+            params.get("description"),
+            json.dumps(metadata),
+            now,
+        ),
+    )
+    row = conn.execute("SELECT * FROM stripe_charges WHERE id = ?", (charge_id,)).fetchone()
+    charge_obj = serialize_charge(row)
+    _record_event(conn, "charge.succeeded", charge_obj, created=now)
+    return charge_obj
+
+
+def _update_charge_record(
+    conn: sqlite3.Connection,
+    charge_id: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM stripe_charges WHERE id = ?", (charge_id,)).fetchone()
+    if row is None:
+        raise StripeAPIError(
+            404,
+            "invalid_request_error",
+            f"No such charge: '{charge_id}'",
+            code="resource_missing",
+        )
+
+    description = params["description"] if "description" in params else row["description"]
+    if "metadata" in params:
+        existing_meta = json.loads(row["metadata_json"])
+        existing_meta.update(coerce_metadata(params["metadata"]))
+        metadata_json = json.dumps(existing_meta)
+    else:
+        metadata_json = row["metadata_json"]
+
+    conn.execute(
+        "UPDATE stripe_charges SET description = ?, metadata_json = ? WHERE id = ?",
+        (description, metadata_json, charge_id),
+    )
+    updated = conn.execute("SELECT * FROM stripe_charges WHERE id = ?", (charge_id,)).fetchone()
+    charge_obj = serialize_charge(updated)
+    _record_event(conn, "charge.updated", charge_obj)
+    return charge_obj
+
+
+def _resolve_charge_for_refund(conn: sqlite3.Connection, params: dict[str, Any]) -> sqlite3.Row:
+    charge_id = params.get("charge")
+    pi_id = params.get("payment_intent")
+    if charge_id:
+        row = conn.execute(
+            "SELECT * FROM stripe_charges WHERE id = ?",
+            (str(charge_id),),
+        ).fetchone()
+        if row is None:
+            raise StripeAPIError(
+                404,
+                "invalid_request_error",
+                f"No such charge: '{charge_id}'",
+                code="resource_missing",
+                param="charge",
+            )
+        return row
+
+    if pi_id:
+        pi_row = conn.execute(
+            "SELECT * FROM stripe_payment_intents WHERE id = ?",
+            (str(pi_id),),
+        ).fetchone()
+        if pi_row is None:
+            raise StripeAPIError(
+                404,
+                "invalid_request_error",
+                f"No such payment_intent: '{pi_id}'",
+                code="resource_missing",
+                param="payment_intent",
+            )
+        latest_charge_id = pi_row["latest_charge_id"]
+        if latest_charge_id:
+            row = conn.execute(
+                "SELECT * FROM stripe_charges WHERE id = ?",
+                (latest_charge_id,),
+            ).fetchone()
+            if row is not None:
+                return row
+        row = conn.execute(
+            "SELECT * FROM stripe_charges WHERE payment_intent_id = ? "
+            "ORDER BY created DESC, rowid DESC LIMIT 1",
+            (str(pi_id),),
+        ).fetchone()
+        if row is None:
+            raise StripeAPIError(
+                400,
+                "invalid_request_error",
+                f"PaymentIntent '{pi_id}' does not have a successful charge to refund.",
+                code="charge_not_succeeded",
+                param="payment_intent",
+            )
+        return row
+
+    raise StripeAPIError(
+        400,
+        "invalid_request_error",
+        "One of the following params should be provided: charge, payment_intent.",
+        code="parameter_missing",
+    )
+
+
+def _create_refund_record(conn: sqlite3.Connection, params: dict[str, Any]) -> dict[str, Any]:
+    charge_row = _resolve_charge_for_refund(conn, params)
+    charge_id = str(charge_row["id"])
+
+    if charge_row["status"] != "succeeded":
+        raise StripeAPIError(
+            400,
+            "invalid_request_error",
+            f"Charge '{charge_id}' has status '{charge_row['status']}' and cannot be refunded.",
+            code="charge_not_succeeded",
+            param="charge",
+        )
+
+    charge_amount = int(charge_row["amount"])
+    already_refunded = int(charge_row["amount_refunded"])
+    remaining = charge_amount - already_refunded
+
+    if remaining <= 0:
+        raise StripeAPIError(
+            400,
+            "invalid_request_error",
+            f"Charge '{charge_id}' has already been refunded.",
+            code="charge_already_refunded",
+            param="charge",
+        )
+
+    requested_amount = coerce_optional_int(params.get("amount"), "amount")
+    if requested_amount is None:
+        refund_amount = remaining
+    else:
+        if requested_amount <= 0:
+            raise StripeAPIError(
+                400,
+                "invalid_request_error",
+                "Invalid positive integer for amount.",
+                code="parameter_invalid_integer",
+                param="amount",
+            )
+        if requested_amount > remaining:
+            raise StripeAPIError(
+                400,
+                "invalid_request_error",
+                f"Refund amount ({requested_amount}) is greater than the remaining "
+                f"refundable amount ({remaining}) for charge '{charge_id}'.",
+                code="amount_too_large",
+                param="amount",
+            )
+        refund_amount = requested_amount
+
+    metadata = coerce_metadata(params.get("metadata"))
+    refund_id = str(params.get("id") or generate_stripe_id("re"))
+    reason = params.get("reason")
+    now = _now_ts()
+
+    new_total_refunded = already_refunded + refund_amount
+    fully_refunded = 1 if new_total_refunded >= charge_amount else 0
+
+    conn.execute(
+        "INSERT INTO stripe_refunds "
+        "(id, charge_id, payment_intent_id, amount, currency, status, reason, metadata_json, "
+        "created) VALUES (?, ?, ?, ?, ?, 'succeeded', ?, ?, ?)",
+        (
+            refund_id,
+            charge_id,
+            charge_row["payment_intent_id"],
+            refund_amount,
+            charge_row["currency"],
+            reason,
+            json.dumps(metadata),
+            now,
+        ),
+    )
+    conn.execute(
+        "UPDATE stripe_charges SET amount_refunded = ?, refunded = ? WHERE id = ?",
+        (new_total_refunded, fully_refunded, charge_id),
+    )
+
+    refund_row = conn.execute("SELECT * FROM stripe_refunds WHERE id = ?", (refund_id,)).fetchone()
+    updated_charge = conn.execute(
+        "SELECT * FROM stripe_charges WHERE id = ?", (charge_id,)
+    ).fetchone()
+    refund_obj = serialize_refund(refund_row)
+    _record_event(conn, "charge.refunded", serialize_charge(updated_charge), created=now)
+    return refund_obj
+
+
+def _parse_subscription_item(params: dict[str, Any]) -> tuple[str, int, int]:
+    items = params.get("items")
+    price_id = "price_default"
+    quantity = 1
+    unit_amount = 0
+    if isinstance(items, list) and items:
+        first_item = items[0]
+        if isinstance(first_item, dict):
+            if first_item.get("price"):
+                price_id = str(first_item["price"])
+            if first_item.get("quantity") is not None:
+                quantity = coerce_int(first_item["quantity"], "items[0][quantity]")
+            if first_item.get("unit_amount") is not None:
+                unit_amount = coerce_int(first_item["unit_amount"], "items[0][unit_amount]")
+    if params.get("price"):
+        price_id = str(params["price"])
+    if params.get("quantity") is not None:
+        quantity = coerce_int(params["quantity"], "quantity")
+    if params.get("unit_amount") is not None:
+        unit_amount = coerce_int(params["unit_amount"], "unit_amount")
+    if quantity <= 0:
+        raise StripeAPIError(
+            400,
+            "invalid_request_error",
+            "Subscription quantity must be a positive integer.",
+            code="parameter_invalid_integer",
+            param="quantity",
+        )
+    return price_id, quantity, unit_amount
+
+
+def _create_subscription_record(conn: sqlite3.Connection, params: dict[str, Any]) -> dict[str, Any]:
+    raw_customer = params.get("customer")
+    if not raw_customer or not str(raw_customer).strip():
+        raise StripeAPIError(
+            400,
+            "invalid_request_error",
+            "Missing required param: customer.",
+            code="parameter_missing",
+            param="customer",
+        )
+    customer_id = str(raw_customer)
+    _require_customer(conn, customer_id)
+
+    price_id, quantity, unit_amount = _parse_subscription_item(params)
+    currency = str(params.get("currency", "usd")).strip().lower()
+    cancel_at_period_end = (
+        coerce_bool(params["cancel_at_period_end"], "cancel_at_period_end")
+        if "cancel_at_period_end" in params
+        else False
+    )
+    metadata = coerce_metadata(params.get("metadata"))
+    sub_id = str(params.get("id") or generate_stripe_id("sub"))
+    now = _now_ts()
+
+    conn.execute(
+        "INSERT INTO stripe_subscriptions "
+        "(id, customer_id, status, price_id, quantity, currency, unit_amount, "
+        "cancel_at_period_end, current_period_start, current_period_end, canceled_at, "
+        "metadata_json, created) "
+        "VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+        (
+            sub_id,
+            customer_id,
+            price_id,
+            quantity,
+            currency,
+            unit_amount,
+            1 if cancel_at_period_end else 0,
+            now,
+            now + 30 * 86400,
+            json.dumps(metadata),
+            now,
+        ),
+    )
+    row = conn.execute("SELECT * FROM stripe_subscriptions WHERE id = ?", (sub_id,)).fetchone()
+    sub_obj = serialize_subscription(row)
+    _record_event(conn, "customer.subscription.created", sub_obj, created=now)
+    return sub_obj
+
+
+def _update_subscription_record(
+    conn: sqlite3.Connection,
+    sub_id: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM stripe_subscriptions WHERE id = ?", (sub_id,)).fetchone()
+    if row is None:
+        raise StripeAPIError(
+            404,
+            "invalid_request_error",
+            f"No such subscription: '{sub_id}'",
+            code="resource_missing",
+        )
+
+    cancel_at_period_end = (
+        int(coerce_bool(params["cancel_at_period_end"], "cancel_at_period_end"))
+        if "cancel_at_period_end" in params
+        else int(row["cancel_at_period_end"])
+    )
+    price_id = str(row["price_id"])
+    quantity = int(row["quantity"])
+    if "items" in params and isinstance(params["items"], list) and params["items"]:
+        first_item = params["items"][0]
+        if isinstance(first_item, dict):
+            if first_item.get("price"):
+                price_id = str(first_item["price"])
+            if first_item.get("quantity") is not None:
+                quantity = coerce_int(first_item["quantity"], "items[0][quantity]")
+                if quantity <= 0:
+                    raise StripeAPIError(
+                        400,
+                        "invalid_request_error",
+                        "Subscription quantity must be a positive integer.",
+                        code="parameter_invalid_integer",
+                        param="items[0][quantity]",
+                    )
+
+    if "metadata" in params:
+        existing_meta = json.loads(row["metadata_json"])
+        existing_meta.update(coerce_metadata(params["metadata"]))
+        metadata_json = json.dumps(existing_meta)
+    else:
+        metadata_json = row["metadata_json"]
+
+    conn.execute(
+        "UPDATE stripe_subscriptions "
+        "SET price_id = ?, quantity = ?, cancel_at_period_end = ?, metadata_json = ? "
+        "WHERE id = ?",
+        (price_id, quantity, cancel_at_period_end, metadata_json, sub_id),
+    )
+    updated = conn.execute("SELECT * FROM stripe_subscriptions WHERE id = ?", (sub_id,)).fetchone()
+    sub_obj = serialize_subscription(updated)
+    _record_event(conn, "customer.subscription.updated", sub_obj)
+    return sub_obj
+
+
+def _cancel_subscription_record(conn: sqlite3.Connection, sub_id: str) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM stripe_subscriptions WHERE id = ?", (sub_id,)).fetchone()
+    if row is None:
+        raise StripeAPIError(
+            404,
+            "invalid_request_error",
+            f"No such subscription: '{sub_id}'",
+            code="resource_missing",
+        )
+    if row["status"] == "canceled":
+        raise StripeAPIError(
+            400,
+            "invalid_request_error",
+            f"Subscription '{sub_id}' is already canceled.",
+            code="resource_missing",
+        )
+
+    now = _now_ts()
+    conn.execute(
+        "UPDATE stripe_subscriptions SET status = 'canceled', canceled_at = ? WHERE id = ?",
+        (now, sub_id),
+    )
+    updated = conn.execute("SELECT * FROM stripe_subscriptions WHERE id = ?", (sub_id,)).fetchone()
+    sub_obj = serialize_subscription(updated)
+    _record_event(conn, "customer.subscription.deleted", sub_obj, created=now)
+    return sub_obj
+
+
 class StripeTwin(BaseTwin):
     """Stateful Stripe REST and MCP twin backed by relational SQLite tables."""
 
@@ -767,6 +1178,248 @@ class StripeTwin(BaseTwin):
                 request,
                 lambda conn, params: _cancel_payment_intent_record(conn, pi_id, params),
             )
+
+        @router.post("/v1/charges")
+        async def create_charge(request: Request) -> JSONResponse:
+            return await _execute_write(request, _create_charge_record)
+
+        @router.get("/v1/charges")
+        async def list_charges(
+            request: Request,
+            limit: int = 10,
+            starting_after: str | None = None,
+            ending_before: str | None = None,
+            customer: str | None = None,
+        ) -> JSONResponse:
+            def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                if customer is not None:
+                    rows = conn.execute(
+                        "SELECT * FROM stripe_charges WHERE customer_id = ? "
+                        "ORDER BY created DESC, rowid DESC",
+                        (customer,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM stripe_charges ORDER BY created DESC, rowid DESC"
+                    ).fetchall()
+                page, has_more = paginate_rows(
+                    rows,
+                    limit=limit,
+                    starting_after=starting_after,
+                    ending_before=ending_before,
+                )
+                return stripe_list_envelope(
+                    [serialize_charge(r) for r in page],
+                    has_more=has_more,
+                    url="/v1/charges",
+                )
+
+            return await _execute_read(request, _handle)
+
+        @router.get("/v1/charges/{charge_id}")
+        async def retrieve_charge(charge_id: str, request: Request) -> JSONResponse:
+            def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                row = conn.execute(
+                    "SELECT * FROM stripe_charges WHERE id = ?",
+                    (charge_id,),
+                ).fetchone()
+                if row is None:
+                    raise StripeAPIError(
+                        404,
+                        "invalid_request_error",
+                        f"No such charge: '{charge_id}'",
+                        code="resource_missing",
+                    )
+                return serialize_charge(row)
+
+            return await _execute_read(request, _handle)
+
+        @router.post("/v1/charges/{charge_id}")
+        async def update_charge(charge_id: str, request: Request) -> JSONResponse:
+            return await _execute_write(
+                request,
+                lambda conn, params: _update_charge_record(conn, charge_id, params),
+            )
+
+        @router.post("/v1/refunds")
+        async def create_refund(request: Request) -> JSONResponse:
+            return await _execute_write(request, _create_refund_record)
+
+        @router.get("/v1/refunds")
+        async def list_refunds(
+            request: Request,
+            limit: int = 10,
+            starting_after: str | None = None,
+            ending_before: str | None = None,
+            charge: str | None = None,
+        ) -> JSONResponse:
+            def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                if charge is not None:
+                    rows = conn.execute(
+                        "SELECT * FROM stripe_refunds WHERE charge_id = ? "
+                        "ORDER BY created DESC, rowid DESC",
+                        (charge,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM stripe_refunds ORDER BY created DESC, rowid DESC"
+                    ).fetchall()
+                page, has_more = paginate_rows(
+                    rows,
+                    limit=limit,
+                    starting_after=starting_after,
+                    ending_before=ending_before,
+                )
+                return stripe_list_envelope(
+                    [serialize_refund(r) for r in page],
+                    has_more=has_more,
+                    url="/v1/refunds",
+                )
+
+            return await _execute_read(request, _handle)
+
+        @router.get("/v1/refunds/{refund_id}")
+        async def retrieve_refund(refund_id: str, request: Request) -> JSONResponse:
+            def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                row = conn.execute(
+                    "SELECT * FROM stripe_refunds WHERE id = ?",
+                    (refund_id,),
+                ).fetchone()
+                if row is None:
+                    raise StripeAPIError(
+                        404,
+                        "invalid_request_error",
+                        f"No such refund: '{refund_id}'",
+                        code="resource_missing",
+                    )
+                return serialize_refund(row)
+
+            return await _execute_read(request, _handle)
+
+        @router.post("/v1/subscriptions")
+        async def create_subscription(request: Request) -> JSONResponse:
+            return await _execute_write(request, _create_subscription_record)
+
+        @router.get("/v1/subscriptions")
+        async def list_subscriptions(
+            request: Request,
+            limit: int = 10,
+            starting_after: str | None = None,
+            ending_before: str | None = None,
+            customer: str | None = None,
+            status: str | None = None,
+        ) -> JSONResponse:
+            def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                clauses: list[str] = []
+                values: list[Any] = []
+                if customer is not None:
+                    clauses.append("customer_id = ?")
+                    values.append(customer)
+                if status is not None and status != "all":
+                    clauses.append("status = ?")
+                    values.append(status)
+                where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+                rows = conn.execute(
+                    f"SELECT * FROM stripe_subscriptions{where_sql} "
+                    "ORDER BY created DESC, rowid DESC",
+                    values,
+                ).fetchall()
+                page, has_more = paginate_rows(
+                    rows,
+                    limit=limit,
+                    starting_after=starting_after,
+                    ending_before=ending_before,
+                )
+                return stripe_list_envelope(
+                    [serialize_subscription(r) for r in page],
+                    has_more=has_more,
+                    url="/v1/subscriptions",
+                )
+
+            return await _execute_read(request, _handle)
+
+        @router.get("/v1/subscriptions/{sub_id}")
+        async def retrieve_subscription(sub_id: str, request: Request) -> JSONResponse:
+            def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                row = conn.execute(
+                    "SELECT * FROM stripe_subscriptions WHERE id = ?",
+                    (sub_id,),
+                ).fetchone()
+                if row is None:
+                    raise StripeAPIError(
+                        404,
+                        "invalid_request_error",
+                        f"No such subscription: '{sub_id}'",
+                        code="resource_missing",
+                    )
+                return serialize_subscription(row)
+
+            return await _execute_read(request, _handle)
+
+        @router.post("/v1/subscriptions/{sub_id}")
+        async def update_subscription(sub_id: str, request: Request) -> JSONResponse:
+            return await _execute_write(
+                request,
+                lambda conn, params: _update_subscription_record(conn, sub_id, params),
+            )
+
+        @router.delete("/v1/subscriptions/{sub_id}")
+        async def cancel_subscription(sub_id: str, request: Request) -> JSONResponse:
+            return await _execute_write(
+                request,
+                lambda conn, _params: _cancel_subscription_record(conn, sub_id),
+            )
+
+        @router.get("/v1/events")
+        async def list_events(
+            request: Request,
+            limit: int = 10,
+            starting_after: str | None = None,
+            ending_before: str | None = None,
+            type: str | None = None,
+        ) -> JSONResponse:
+            def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                if type is not None:
+                    rows = conn.execute(
+                        "SELECT * FROM stripe_events WHERE type = ? "
+                        "ORDER BY created DESC, rowid DESC",
+                        (type,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM stripe_events ORDER BY created DESC, rowid DESC"
+                    ).fetchall()
+                page, has_more = paginate_rows(
+                    rows,
+                    limit=limit,
+                    starting_after=starting_after,
+                    ending_before=ending_before,
+                )
+                return stripe_list_envelope(
+                    [serialize_event(r) for r in page],
+                    has_more=has_more,
+                    url="/v1/events",
+                )
+
+            return await _execute_read(request, _handle)
+
+        @router.get("/v1/events/{event_id}")
+        async def retrieve_event(event_id: str, request: Request) -> JSONResponse:
+            def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                row = conn.execute(
+                    "SELECT * FROM stripe_events WHERE id = ?",
+                    (event_id,),
+                ).fetchone()
+                if row is None:
+                    raise StripeAPIError(
+                        404,
+                        "invalid_request_error",
+                        f"No such event: '{event_id}'",
+                        code="resource_missing",
+                    )
+                return serialize_event(row)
+
+            return await _execute_read(request, _handle)
 
         return router
 

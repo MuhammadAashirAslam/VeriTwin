@@ -179,3 +179,88 @@ def test_stripe_sdk_auth_rejection(live_stripe: LiveStripeServer) -> None:
     )
     with pytest.raises(stripe.AuthenticationError):
         bad_client.v1.customers.list()
+
+
+def test_stripe_sdk_charge_and_refund_balance_cap(live_stripe: LiveStripeServer) -> None:
+    client = live_stripe.client
+    customer = client.v1.customers.create(params={"email": "refund@acme.dev"})
+
+    charge = client.v1.charges.create(
+        params={
+            "amount": 8000,
+            "currency": "usd",
+            "customer": customer.id,
+            "description": "Order #42",
+        }
+    )
+    assert charge.id.startswith("ch_twin_")
+    assert charge.amount_refunded == 0
+    assert charge.refunded is False
+
+    partial = client.v1.refunds.create(
+        params={"charge": charge.id, "amount": 5000, "reason": "requested_by_customer"}
+    )
+    assert partial.id.startswith("re_twin_")
+    assert partial.amount == 5000
+    assert partial.status == "succeeded"
+
+    after_partial = client.v1.charges.retrieve(charge.id)
+    assert after_partial.amount_refunded == 5000
+    assert after_partial.refunded is False
+
+    with pytest.raises(stripe.InvalidRequestError) as over_refund:
+        client.v1.refunds.create(params={"charge": charge.id, "amount": 4000})
+    assert over_refund.value.code == "amount_too_large"
+
+    refund_count = live_stripe.conn.execute("SELECT COUNT(*) FROM stripe_refunds").fetchone()[0]
+    assert refund_count == 1
+
+    remainder = client.v1.refunds.create(params={"charge": charge.id})
+    assert remainder.amount == 3000
+
+    fully_refunded = client.v1.charges.retrieve(charge.id)
+    assert fully_refunded.amount_refunded == 8000
+    assert fully_refunded.refunded is True
+
+    with pytest.raises(stripe.InvalidRequestError) as already_refunded:
+        client.v1.refunds.create(params={"charge": charge.id, "amount": 100})
+    assert already_refunded.value.code == "charge_already_refunded"
+
+    listed_refunds = client.v1.refunds.list(params={"charge": charge.id})
+    assert len(listed_refunds.data) == 2
+
+
+def test_stripe_sdk_subscriptions_and_events(live_stripe: LiveStripeServer) -> None:
+    client = live_stripe.client
+    customer = client.v1.customers.create(params={"email": "sub@acme.dev"})
+
+    sub = client.v1.subscriptions.create(
+        params={
+            "customer": customer.id,
+            "items": [{"price": "price_pro_monthly", "quantity": 2}],
+            "metadata": {"team": "platform"},
+        }
+    )
+    assert sub.id.startswith("sub_twin_")
+    assert sub.status == "active"
+    assert sub.cancel_at_period_end is False
+    sub_items = sub["items"]
+    assert sub_items["data"][0]["price"]["id"] == "price_pro_monthly"
+    assert sub_items["data"][0]["quantity"] == 2
+
+    updated = client.v1.subscriptions.update(sub.id, params={"cancel_at_period_end": True})
+    assert updated.cancel_at_period_end is True
+
+    active_subs = client.v1.subscriptions.list(params={"customer": customer.id, "status": "active"})
+    assert [s.id for s in active_subs.data] == [sub.id]
+
+    canceled = client.v1.subscriptions.cancel(sub.id)
+    assert canceled.status == "canceled"
+    assert canceled.canceled_at is not None
+
+    with pytest.raises(stripe.InvalidRequestError):
+        client.v1.subscriptions.cancel(sub.id)
+
+    events = client.v1.events.list(params={"type": "customer.subscription.deleted"})
+    assert len(events.data) == 1
+    assert events.data[0].type == "customer.subscription.deleted"
