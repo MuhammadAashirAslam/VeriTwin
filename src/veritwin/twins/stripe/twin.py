@@ -1424,7 +1424,238 @@ class StripeTwin(BaseTwin):
         return router
 
     def mcp_tools(self) -> list[MCPToolSpec]:
-        return []
+        async def list_customers(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+            limit = int(args.get("limit", 10))
+            email = args.get("email")
+            if email is not None:
+                rows = conn.execute(
+                    "SELECT * FROM stripe_customers WHERE deleted = 0 AND email = ? "
+                    "ORDER BY created DESC, rowid DESC",
+                    (str(email),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM stripe_customers WHERE deleted = 0 "
+                    "ORDER BY created DESC, rowid DESC"
+                ).fetchall()
+            page, has_more = paginate_rows(rows, limit=limit)
+            return stripe_list_envelope(
+                [serialize_customer(r) for r in page],
+                has_more=has_more,
+                url="/v1/customers",
+            )
+
+        async def get_customer(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+            row = _require_customer(conn, str(args["customer_id"]))
+            return serialize_customer(row)
+
+        async def create_customer(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+            customer = _create_customer_record(conn, args)
+            conn.commit()
+            return customer
+
+        async def list_charges(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+            limit = int(args.get("limit", 10))
+            customer = args.get("customer")
+            if customer is not None:
+                rows = conn.execute(
+                    "SELECT * FROM stripe_charges WHERE customer_id = ? "
+                    "ORDER BY created DESC, rowid DESC",
+                    (str(customer),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM stripe_charges ORDER BY created DESC, rowid DESC"
+                ).fetchall()
+            page, has_more = paginate_rows(rows, limit=limit)
+            return stripe_list_envelope(
+                [serialize_charge(r) for r in page],
+                has_more=has_more,
+                url="/v1/charges",
+            )
+
+        async def get_charge(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+            charge_id = str(args["charge_id"])
+            row = conn.execute("SELECT * FROM stripe_charges WHERE id = ?", (charge_id,)).fetchone()
+            if row is None:
+                raise StripeAPIError(
+                    404,
+                    "invalid_request_error",
+                    f"No such charge: '{charge_id}'",
+                    code="resource_missing",
+                )
+            return serialize_charge(row)
+
+        async def create_refund(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+            refund = _create_refund_record(conn, args)
+            conn.commit()
+            return refund
+
+        async def list_refunds(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+            limit = int(args.get("limit", 10))
+            charge = args.get("charge")
+            if charge is not None:
+                rows = conn.execute(
+                    "SELECT * FROM stripe_refunds WHERE charge_id = ? "
+                    "ORDER BY created DESC, rowid DESC",
+                    (str(charge),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM stripe_refunds ORDER BY created DESC, rowid DESC"
+                ).fetchall()
+            page, has_more = paginate_rows(rows, limit=limit)
+            return stripe_list_envelope(
+                [serialize_refund(r) for r in page],
+                has_more=has_more,
+                url="/v1/refunds",
+            )
+
+        async def list_subscriptions(
+            conn: sqlite3.Connection,
+            args: dict[str, Any],
+        ) -> dict[str, Any]:
+            limit = int(args.get("limit", 10))
+            customer = args.get("customer")
+            if customer is not None:
+                rows = conn.execute(
+                    "SELECT * FROM stripe_subscriptions WHERE customer_id = ? "
+                    "ORDER BY created DESC, rowid DESC",
+                    (str(customer),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM stripe_subscriptions ORDER BY created DESC, rowid DESC"
+                ).fetchall()
+            page, has_more = paginate_rows(rows, limit=limit)
+            return stripe_list_envelope(
+                [serialize_subscription(r) for r in page],
+                has_more=has_more,
+                url="/v1/subscriptions",
+            )
+
+        async def cancel_subscription(
+            conn: sqlite3.Connection,
+            args: dict[str, Any],
+        ) -> dict[str, Any]:
+            sub = _cancel_subscription_record(conn, str(args["subscription_id"]))
+            conn.commit()
+            return sub
+
+        return [
+            MCPToolSpec(
+                name="stripe_list_customers",
+                description="List active Stripe customers, optionally filtered by email.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "email": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    },
+                },
+                handler=list_customers,
+            ),
+            MCPToolSpec(
+                name="stripe_get_customer",
+                description="Retrieve a single active Stripe customer by ID.",
+                input_schema={
+                    "type": "object",
+                    "properties": {"customer_id": {"type": "string"}},
+                    "required": ["customer_id"],
+                },
+                handler=get_customer,
+            ),
+            MCPToolSpec(
+                name="stripe_create_customer",
+                description="Create a new Stripe customer record.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "email": {"type": "string"},
+                        "name": {"type": "string"},
+                        "description": {"type": "string"},
+                        "metadata": {"type": "object"},
+                    },
+                },
+                handler=create_customer,
+                mutates_state=True,
+            ),
+            MCPToolSpec(
+                name="stripe_list_charges",
+                description="List Stripe charges, optionally filtered by customer ID.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "customer": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    },
+                },
+                handler=list_charges,
+            ),
+            MCPToolSpec(
+                name="stripe_get_charge",
+                description="Retrieve a Stripe charge by ID including refunded amounts.",
+                input_schema={
+                    "type": "object",
+                    "properties": {"charge_id": {"type": "string"}},
+                    "required": ["charge_id"],
+                },
+                handler=get_charge,
+            ),
+            MCPToolSpec(
+                name="stripe_create_refund",
+                description="Create a full or partial refund with balance-cap validation.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "charge": {"type": "string"},
+                        "payment_intent": {"type": "string"},
+                        "amount": {"type": "integer", "minimum": 1},
+                        "reason": {"type": "string"},
+                        "metadata": {"type": "object"},
+                    },
+                },
+                handler=create_refund,
+                mutates_state=True,
+                requires_elicitation=True,
+            ),
+            MCPToolSpec(
+                name="stripe_list_refunds",
+                description="List Stripe refunds, optionally filtered by charge ID.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "charge": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    },
+                },
+                handler=list_refunds,
+            ),
+            MCPToolSpec(
+                name="stripe_list_subscriptions",
+                description="List Stripe subscriptions, optionally filtered by customer ID.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "customer": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    },
+                },
+                handler=list_subscriptions,
+            ),
+            MCPToolSpec(
+                name="stripe_cancel_subscription",
+                description="Cancel an active Stripe subscription by ID.",
+                input_schema={
+                    "type": "object",
+                    "properties": {"subscription_id": {"type": "string"}},
+                    "required": ["subscription_id"],
+                },
+                handler=cancel_subscription,
+                mutates_state=True,
+                requires_elicitation=True,
+            ),
+        ]
 
 
 def create_twin() -> StripeTwin:
