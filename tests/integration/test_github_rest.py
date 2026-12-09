@@ -155,3 +155,124 @@ async def test_github_issues_labels_comments_and_pagination(github_env: GitHubCl
         headers=auth,
     )
     assert bad_label_del.status_code == 404
+
+
+async def test_github_pr_state_machine_reviews_and_pagination(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "Bearer actor:maintainer"}
+
+    same_branch = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "Invalid PR", "head": "main", "base": "main"},
+        headers=auth,
+    )
+    assert same_branch.status_code == 422
+
+    issue = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Track PR numbering"},
+        headers=auth,
+    )
+    assert issue.json()["number"] == 1
+
+    draft_pr = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "Draft PR", "head": "feat/draft", "base": "main", "draft": True},
+        headers=auth,
+    )
+    assert draft_pr.status_code == 201
+    assert draft_pr.json()["number"] == 2
+    assert draft_pr.json()["draft"] is True
+
+    draft_merge = await client.put(
+        "/github/repos/acme/support/pulls/2/merge",
+        headers=auth,
+    )
+    assert draft_merge.status_code == 405
+    assert "draft" in draft_merge.json()["message"].lower()
+
+    closed_pr = await client.patch(
+        "/github/repos/acme/support/pulls/2",
+        json={"state": "closed"},
+        headers=auth,
+    )
+    assert closed_pr.status_code == 200
+    assert closed_pr.json()["state"] == "closed"
+
+    closed_merge = await client.put(
+        "/github/repos/acme/support/pulls/2/merge",
+        headers=auth,
+    )
+    assert closed_merge.status_code == 405
+    assert "not mergeable" in closed_merge.json()["message"].lower()
+
+    ready_pr = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "Ready PR", "head": "fix/refund-cap", "base": "main"},
+        headers=auth,
+    )
+    assert ready_pr.status_code == 201
+    pr_num = ready_pr.json()["number"]
+    assert pr_num == 3
+
+    pr_page1 = await client.get(
+        "/github/repos/acme/support/pulls",
+        params={"state": "all", "per_page": 1, "page": 1},
+    )
+    assert pr_page1.status_code == 200
+    assert [p["number"] for p in pr_page1.json()] == [2]
+    assert 'rel="next"' in pr_page1.headers["Link"]
+    assert 'rel="last"' in pr_page1.headers["Link"]
+
+    bad_review = await client.post(
+        f"/github/repos/acme/support/pulls/{pr_num}/reviews",
+        json={"event": "BOGUS", "body": "Invalid"},
+        headers=auth,
+    )
+    assert bad_review.status_code == 422
+
+    req_changes = await client.post(
+        f"/github/repos/acme/support/pulls/{pr_num}/reviews",
+        json={"event": "REQUEST_CHANGES", "body": "Add cap test."},
+        headers=auth,
+    )
+    assert req_changes.status_code == 200
+    assert req_changes.json()["state"] == "CHANGES_REQUESTED"
+
+    approved = await client.post(
+        f"/github/repos/acme/support/pulls/{pr_num}/reviews",
+        json={"event": "APPROVE", "body": "LGTM"},
+        headers=auth,
+    )
+    assert approved.status_code == 200
+    assert approved.json()["state"] == "APPROVED"
+
+    reviews_list = await client.get(f"/github/repos/acme/support/pulls/{pr_num}/reviews")
+    assert [r["state"] for r in reviews_list.json()] == ["CHANGES_REQUESTED", "APPROVED"]
+
+    merged = await client.put(
+        f"/github/repos/acme/support/pulls/{pr_num}/merge",
+        json={"commit_title": "Merge refund cap fix"},
+        headers=auth,
+    )
+    assert merged.status_code == 200
+    assert merged.json()["merged"] is True
+    assert len(merged.json()["sha"]) == 40
+    assert merged.json()["message"] == "Merge refund cap fix"
+
+    double_merge = await client.put(
+        f"/github/repos/acme/support/pulls/{pr_num}/merge",
+        headers=auth,
+    )
+    assert double_merge.status_code == 405
+    assert "already merged" in double_merge.json()["message"].lower()
+
+    reopen_merged = await client.patch(
+        f"/github/repos/acme/support/pulls/{pr_num}",
+        json={"state": "open"},
+        headers=auth,
+    )
+    assert reopen_merged.status_code == 422
+    assert "cannot reopen" in reopen_merged.json()["message"].lower()

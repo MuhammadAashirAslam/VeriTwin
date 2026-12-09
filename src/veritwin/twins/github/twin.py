@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Callable
@@ -21,7 +22,9 @@ from veritwin.twins.github.models import (
     serialize_comment,
     serialize_issue,
     serialize_label,
+    serialize_pull_request,
     serialize_repo,
+    serialize_review,
     utc_now_iso,
 )
 
@@ -352,6 +355,192 @@ def _validate_pagination(page: int, per_page: int) -> tuple[int, int]:
     if per_page < 1 or per_page > 100:
         raise GitHubAPIError(422, "Validation Failed: per_page must be between 1 and 100.")
     return page, per_page
+
+
+_REVIEW_EVENT_MAP: dict[str, str] = {
+    "APPROVE": "APPROVED",
+    "REQUEST_CHANGES": "CHANGES_REQUESTED",
+    "COMMENT": "COMMENTED",
+}
+
+
+def _require_pr(conn: sqlite3.Connection, repo_id: int, pull_number: int) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT * FROM github_pull_requests WHERE repo_id = ? AND number = ?",
+        (repo_id, pull_number),
+    ).fetchone()
+    if row is None:
+        raise GitHubAPIError(404, "Not Found")
+    return row
+
+
+def _create_pr_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    actor: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    raw_title = payload.get("title")
+    raw_head = payload.get("head") or payload.get("head_branch")
+    raw_base = payload.get("base") or payload.get("base_branch") or repo_row["default_branch"]
+
+    if not raw_title or not str(raw_title).strip():
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "PullRequest", "field": "title", "code": "missing_field"}],
+        )
+    if not raw_head or not str(raw_head).strip():
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "PullRequest", "field": "head", "code": "missing_field"}],
+        )
+    head_branch = str(raw_head).strip()
+    base_branch = str(raw_base).strip()
+    if head_branch == base_branch:
+        raise GitHubAPIError(
+            422,
+            "Validation Failed: head and base branches must differ.",
+            errors=[{"resource": "PullRequest", "field": "head", "code": "invalid"}],
+        )
+
+    repo_id = int(repo_row["id"])
+    number = _next_issue_or_pr_number(conn, repo_id)
+    now = utc_now_iso()
+    cursor = conn.execute(
+        "INSERT INTO github_pull_requests "
+        "(repo_id, number, title, body, state, head_branch, base_branch, author, "
+        "draft, merged, merged_at, merge_commit_sha, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, 0, NULL, NULL, ?, ?)",
+        (
+            repo_id,
+            number,
+            str(raw_title).strip(),
+            str(payload.get("body", "")),
+            head_branch,
+            base_branch,
+            actor,
+            1 if payload.get("draft", False) else 0,
+            now,
+            now,
+        ),
+    )
+    row = conn.execute(
+        "SELECT * FROM github_pull_requests WHERE id = ?",
+        (cursor.lastrowid,),
+    ).fetchone()
+    return serialize_pull_request(row, repo_full_name=str(repo_row["full_name"]))
+
+
+def _update_pr_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    pull_number: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    repo_id = int(repo_row["id"])
+    row = _require_pr(conn, repo_id, pull_number)
+    pr_id = int(row["id"])
+
+    title = str(payload["title"]).strip() if "title" in payload else str(row["title"])
+    body = str(payload["body"]) if "body" in payload else str(row["body"])
+    draft = int(bool(payload["draft"])) if "draft" in payload else int(row["draft"])
+    state = str(row["state"])
+
+    if "state" in payload:
+        new_state = str(payload["state"]).lower()
+        if new_state not in {"open", "closed"}:
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "PullRequest", "field": "state", "code": "invalid"}],
+            )
+        if new_state == "open" and bool(row["merged"]):
+            raise GitHubAPIError(
+                422,
+                "Validation Failed: cannot reopen a merged pull request.",
+                errors=[{"resource": "PullRequest", "field": "state", "code": "invalid"}],
+            )
+        state = new_state
+
+    now = utc_now_iso()
+    conn.execute(
+        "UPDATE github_pull_requests "
+        "SET title = ?, body = ?, state = ?, draft = ?, updated_at = ? "
+        "WHERE id = ?",
+        (title, body, state, draft, now, pr_id),
+    )
+    updated = conn.execute("SELECT * FROM github_pull_requests WHERE id = ?", (pr_id,)).fetchone()
+    return serialize_pull_request(updated, repo_full_name=str(repo_row["full_name"]))
+
+
+def _merge_pr_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    pull_number: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    repo_id = int(repo_row["id"])
+    row = _require_pr(conn, repo_id, pull_number)
+    if bool(row["merged"]):
+        raise GitHubAPIError(405, "Pull Request is already merged")
+    if str(row["state"]) != "open":
+        raise GitHubAPIError(405, "Pull Request is not mergeable")
+    if bool(row["draft"]):
+        raise GitHubAPIError(405, "Pull Request is still a draft")
+
+    repo_full_name = str(repo_row["full_name"])
+    now = utc_now_iso()
+    seed_material = f"{repo_full_name}#{pull_number}:{row['head_branch']}->{row['base_branch']}"
+    commit_sha = hashlib.sha256(seed_material.encode("utf-8")).hexdigest()[:40]
+
+    conn.execute(
+        "UPDATE github_pull_requests "
+        "SET state = 'closed', merged = 1, merged_at = ?, merge_commit_sha = ?, updated_at = ? "
+        "WHERE id = ?",
+        (now, commit_sha, now, int(row["id"])),
+    )
+    commit_message = str(payload.get("commit_title") or "Pull Request successfully merged")
+    return {
+        "sha": commit_sha,
+        "merged": True,
+        "message": commit_message,
+    }
+
+
+def _create_pr_review_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    pull_number: int,
+    actor: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    raw_event = str(payload.get("event", "COMMENT")).strip().upper()
+    review_state = _REVIEW_EVENT_MAP.get(raw_event)
+    if review_state is None:
+        raise GitHubAPIError(
+            422,
+            f"Validation Failed: unsupported review event {raw_event!r}.",
+            errors=[{"resource": "PullRequestReview", "field": "event", "code": "invalid"}],
+        )
+
+    pr_row = _require_pr(conn, int(repo_row["id"]), pull_number)
+    now = utc_now_iso()
+    cursor = conn.execute(
+        "INSERT INTO github_pr_reviews (pr_id, author, state, body, submitted_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (int(pr_row["id"]), actor, review_state, str(payload.get("body", "")), now),
+    )
+    review_row = conn.execute(
+        "SELECT * FROM github_pr_reviews WHERE id = ?",
+        (cursor.lastrowid,),
+    ).fetchone()
+    return serialize_review(
+        review_row,
+        repo_full_name=str(repo_row["full_name"]),
+        pr_number=pull_number,
+    )
 
 
 def _resolve_repo_by_full_name(conn: sqlite3.Connection, full_name: str) -> sqlite3.Row:
@@ -931,10 +1120,497 @@ class GitHubTwin(BaseTwin):
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
+        @router.get("/repos/{owner}/{repo}/pulls")
+        async def list_pull_requests(
+            owner: str,
+            repo: str,
+            request: Request,
+            state: str = "open",
+            head: str | None = None,
+            base: str | None = None,
+            page: int = 1,
+            per_page: int = 30,
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                page, per_page = _validate_pagination(page, per_page)
+                state_filter = state.lower()
+                if state_filter not in {"open", "closed", "all"}:
+                    raise GitHubAPIError(422, "Validation Failed: invalid state filter.")
+
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                clauses = ["repo_id = ?"]
+                values: list[Any] = [int(repo_row["id"])]
+                if state_filter != "all":
+                    clauses.append("state = ?")
+                    values.append(state_filter)
+                if head is not None:
+                    head_ref = head.split(":", 1)[-1]
+                    clauses.append("head_branch = ?")
+                    values.append(head_ref)
+                if base is not None:
+                    clauses.append("base_branch = ?")
+                    values.append(base)
+
+                where_sql = " AND ".join(clauses)
+                rows = conn.execute(
+                    f"SELECT * FROM github_pull_requests WHERE {where_sql} ORDER BY number ASC",
+                    values,
+                ).fetchall()
+                total = len(rows)
+                start = (page - 1) * per_page
+                page_rows = rows[start : start + per_page]
+
+                query_params: dict[str, Any] = {"state": state_filter}
+                if head is not None:
+                    query_params["head"] = head
+                if base is not None:
+                    query_params["base"] = base
+                link = build_link_header(
+                    str(request.url).split("?", 1)[0],
+                    query_params,
+                    page=page,
+                    per_page=per_page,
+                    total_count=total,
+                )
+                repo_full_name = str(repo_row["full_name"])
+                return _json_response(
+                    [serialize_pull_request(r, repo_full_name=repo_full_name) for r in page_rows],
+                    link=link,
+                )
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.post("/repos/{owner}/{repo}/pulls")
+        async def create_pull_request(owner: str, repo: str, request: Request) -> JSONResponse:
+            try:
+                actor = resolve_github_actor(request.headers.get("authorization"), required=True)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                pr_obj = _create_pr_record(conn, repo_row, actor, payload)
+                conn.commit()
+                return _json_response(pr_obj, status_code=201)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.get("/repos/{owner}/{repo}/pulls/{pull_number}")
+        async def get_pull_request(
+            owner: str,
+            repo: str,
+            pull_number: int,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                pr_row = _require_pr(conn, int(repo_row["id"]), pull_number)
+                return _json_response(
+                    serialize_pull_request(pr_row, repo_full_name=str(repo_row["full_name"]))
+                )
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.patch("/repos/{owner}/{repo}/pulls/{pull_number}")
+        async def update_pull_request(
+            owner: str,
+            repo: str,
+            pull_number: int,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                pr_obj = _update_pr_record(conn, repo_row, pull_number, payload)
+                conn.commit()
+                return _json_response(pr_obj)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.put("/repos/{owner}/{repo}/pulls/{pull_number}/merge")
+        async def merge_pull_request(
+            owner: str,
+            repo: str,
+            pull_number: int,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                result = _merge_pr_record(conn, repo_row, pull_number, payload)
+                conn.commit()
+                return _json_response(result)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.get("/repos/{owner}/{repo}/pulls/{pull_number}/reviews")
+        async def list_pr_reviews(
+            owner: str,
+            repo: str,
+            pull_number: int,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                pr_row = _require_pr(conn, int(repo_row["id"]), pull_number)
+                rows = conn.execute(
+                    "SELECT * FROM github_pr_reviews WHERE pr_id = ? ORDER BY id ASC",
+                    (int(pr_row["id"]),),
+                ).fetchall()
+                repo_full_name = str(repo_row["full_name"])
+                return _json_response(
+                    [
+                        serialize_review(r, repo_full_name=repo_full_name, pr_number=pull_number)
+                        for r in rows
+                    ]
+                )
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.post("/repos/{owner}/{repo}/pulls/{pull_number}/reviews")
+        async def create_pr_review(
+            owner: str,
+            repo: str,
+            pull_number: int,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                actor = resolve_github_actor(request.headers.get("authorization"), required=True)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                review_obj = _create_pr_review_record(conn, repo_row, pull_number, actor, payload)
+                conn.commit()
+                return _json_response(review_obj)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
         return router
 
     def mcp_tools(self) -> list[MCPToolSpec]:
-        return []
+        async def list_repos(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+            owner = args.get("owner")
+            if owner is not None:
+                rows = conn.execute(
+                    "SELECT * FROM github_repos WHERE LOWER(owner) = LOWER(?) ORDER BY id ASC",
+                    (str(owner),),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM github_repos ORDER BY id ASC").fetchall()
+            return {"repos": [serialize_repo(r) for r in rows]}
+
+        async def list_issues(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            state_filter = str(args.get("state", "open")).lower()
+            if state_filter == "all":
+                rows = conn.execute(
+                    "SELECT * FROM github_issues WHERE repo_id = ? ORDER BY number ASC",
+                    (int(repo_row["id"]),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM github_issues WHERE repo_id = ? AND state = ? "
+                    "ORDER BY number ASC",
+                    (int(repo_row["id"]), state_filter),
+                ).fetchall()
+            full_name = str(repo_row["full_name"])
+            return {"issues": [_serialize_issue_row(conn, r, full_name) for r in rows]}
+
+        async def get_issue(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            issue_row = _require_issue(conn, int(repo_row["id"]), int(args["issue_number"]))
+            return _serialize_issue_row(conn, issue_row, str(repo_row["full_name"]))
+
+        async def create_issue(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            actor = str(args.get("author", DEFAULT_ACTOR))
+            issue_obj = _create_issue_record(conn, repo_row, actor, args)
+            conn.commit()
+            return issue_obj
+
+        async def update_issue(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            issue_obj = _update_issue_record(conn, repo_row, int(args["issue_number"]), args)
+            conn.commit()
+            return issue_obj
+
+        async def add_issue_comment(
+            conn: sqlite3.Connection,
+            args: dict[str, Any],
+        ) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            actor = str(args.get("author", DEFAULT_ACTOR))
+            comment_obj = _create_issue_comment_record(
+                conn, repo_row, int(args["issue_number"]), actor, args
+            )
+            conn.commit()
+            return comment_obj
+
+        async def list_issue_comments(
+            conn: sqlite3.Connection,
+            args: dict[str, Any],
+        ) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            issue_number = int(args["issue_number"])
+            issue_row = _require_issue(conn, int(repo_row["id"]), issue_number)
+            rows = conn.execute(
+                "SELECT * FROM github_issue_comments WHERE issue_id = ? ORDER BY id ASC",
+                (int(issue_row["id"]),),
+            ).fetchall()
+            full_name = str(repo_row["full_name"])
+            return {
+                "comments": [
+                    serialize_comment(r, repo_full_name=full_name, issue_number=issue_number)
+                    for r in rows
+                ]
+            }
+
+        async def list_pull_requests(
+            conn: sqlite3.Connection,
+            args: dict[str, Any],
+        ) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            state_filter = str(args.get("state", "open")).lower()
+            if state_filter == "all":
+                rows = conn.execute(
+                    "SELECT * FROM github_pull_requests WHERE repo_id = ? ORDER BY number ASC",
+                    (int(repo_row["id"]),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM github_pull_requests WHERE repo_id = ? AND state = ? "
+                    "ORDER BY number ASC",
+                    (int(repo_row["id"]), state_filter),
+                ).fetchall()
+            full_name = str(repo_row["full_name"])
+            return {
+                "pull_requests": [serialize_pull_request(r, repo_full_name=full_name) for r in rows]
+            }
+
+        async def create_pull_request(
+            conn: sqlite3.Connection,
+            args: dict[str, Any],
+        ) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            actor = str(args.get("author", DEFAULT_ACTOR))
+            pr_obj = _create_pr_record(conn, repo_row, actor, args)
+            conn.commit()
+            return pr_obj
+
+        async def submit_pr_review(
+            conn: sqlite3.Connection,
+            args: dict[str, Any],
+        ) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            actor = str(args.get("author", DEFAULT_ACTOR))
+            review_obj = _create_pr_review_record(
+                conn, repo_row, int(args["pull_number"]), actor, args
+            )
+            conn.commit()
+            return review_obj
+
+        async def merge_pull_request(
+            conn: sqlite3.Connection,
+            args: dict[str, Any],
+        ) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            result = _merge_pr_record(conn, repo_row, int(args["pull_number"]), args)
+            conn.commit()
+            return result
+
+        return [
+            MCPToolSpec(
+                name="github_list_repos",
+                description="List GitHub repositories, optionally filtered by owner.",
+                input_schema={
+                    "type": "object",
+                    "properties": {"owner": {"type": "string"}},
+                },
+                handler=list_repos,
+            ),
+            MCPToolSpec(
+                name="github_list_issues",
+                description="List issues in a GitHub repository.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "state": {"type": "string", "enum": ["open", "closed", "all"]},
+                    },
+                    "required": ["owner", "repo"],
+                },
+                handler=list_issues,
+            ),
+            MCPToolSpec(
+                name="github_get_issue",
+                description="Retrieve a single GitHub issue by repository and issue number.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "issue_number": {"type": "integer"},
+                    },
+                    "required": ["owner", "repo", "issue_number"],
+                },
+                handler=get_issue,
+            ),
+            MCPToolSpec(
+                name="github_create_issue",
+                description="Create a new GitHub issue with optional body and labels.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "title": {"type": "string"},
+                        "body": {"type": "string"},
+                        "labels": {"type": "array", "items": {"type": "string"}},
+                        "assignee": {"type": "string"},
+                    },
+                    "required": ["owner", "repo", "title"],
+                },
+                handler=create_issue,
+                mutates_state=True,
+            ),
+            MCPToolSpec(
+                name="github_update_issue",
+                description="Update title, body, state, assignee, or labels on a GitHub issue.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "issue_number": {"type": "integer"},
+                        "title": {"type": "string"},
+                        "body": {"type": "string"},
+                        "state": {"type": "string", "enum": ["open", "closed"]},
+                        "labels": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["owner", "repo", "issue_number"],
+                },
+                handler=update_issue,
+                mutates_state=True,
+            ),
+            MCPToolSpec(
+                name="github_add_issue_comment",
+                description="Post a comment on an existing GitHub issue.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "issue_number": {"type": "integer"},
+                        "body": {"type": "string"},
+                    },
+                    "required": ["owner", "repo", "issue_number", "body"],
+                },
+                handler=add_issue_comment,
+                mutates_state=True,
+            ),
+            MCPToolSpec(
+                name="github_list_issue_comments",
+                description="List all comments on a GitHub issue in chronological order.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "issue_number": {"type": "integer"},
+                    },
+                    "required": ["owner", "repo", "issue_number"],
+                },
+                handler=list_issue_comments,
+            ),
+            MCPToolSpec(
+                name="github_list_pull_requests",
+                description="List pull requests in a GitHub repository.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "state": {"type": "string", "enum": ["open", "closed", "all"]},
+                    },
+                    "required": ["owner", "repo"],
+                },
+                handler=list_pull_requests,
+            ),
+            MCPToolSpec(
+                name="github_create_pull_request",
+                description="Open a new pull request in a GitHub repository.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "title": {"type": "string"},
+                        "head": {"type": "string"},
+                        "base": {"type": "string"},
+                        "body": {"type": "string"},
+                        "draft": {"type": "boolean"},
+                    },
+                    "required": ["owner", "repo", "title", "head"],
+                },
+                handler=create_pull_request,
+                mutates_state=True,
+            ),
+            MCPToolSpec(
+                name="github_submit_pr_review",
+                description="Submit an APPROVE, REQUEST_CHANGES, or COMMENT review on a PR.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "pull_number": {"type": "integer"},
+                        "event": {
+                            "type": "string",
+                            "enum": ["APPROVE", "REQUEST_CHANGES", "COMMENT"],
+                        },
+                        "body": {"type": "string"},
+                    },
+                    "required": ["owner", "repo", "pull_number"],
+                },
+                handler=submit_pr_review,
+                mutates_state=True,
+            ),
+            MCPToolSpec(
+                name="github_merge_pull_request",
+                description="Merge an open, non-draft pull request in a GitHub repository.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "pull_number": {"type": "integer"},
+                        "commit_title": {"type": "string"},
+                    },
+                    "required": ["owner", "repo", "pull_number"],
+                },
+                handler=merge_pull_request,
+                mutates_state=True,
+                requires_elicitation=True,
+            ),
+        ]
 
 
 def create_twin() -> GitHubTwin:
