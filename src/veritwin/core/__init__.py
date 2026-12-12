@@ -22,6 +22,13 @@ from veritwin.core.diff import (
     StateDiff,
     matches_where,
 )
+from veritwin.core.mcp_bridge import (
+    MCP_PROTOCOL_STATEFUL,
+    MCP_PROTOCOL_STATELESS,
+    ElicitationMode,
+    MCPBridge,
+    MCPSession,
+)
 from veritwin.core.registry import (
     TWIN_ENTRYPOINT_GROUP,
     TwinAlreadyRegisteredError,
@@ -48,6 +55,8 @@ from veritwin.core.snapshot import (
 __all__ = [
     "DEFAULT_BRANCH",
     "INTERNAL_TABLE_PREFIX",
+    "MCP_PROTOCOL_STATEFUL",
+    "MCP_PROTOCOL_STATELESS",
     "SQLITE_INTERNAL_PREFIX",
     "TWIN_ENTRYPOINT_GROUP",
     "BaseTwin",
@@ -56,11 +65,14 @@ __all__ = [
     "BranchInfo",
     "BranchNotFoundError",
     "DiffEngine",
+    "ElicitationMode",
     "EvaluationReport",
     "InvariantEvaluator",
     "InvariantResult",
     "InvariantRule",
     "InvariantRuleType",
+    "MCPBridge",
+    "MCPSession",
     "MCPToolHandler",
     "MCPToolSpec",
     "RowChange",

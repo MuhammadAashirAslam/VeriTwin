@@ -15,6 +15,12 @@ from pydantic import BaseModel, Field
 
 from veritwin import __version__
 from veritwin.core.contracts import BaseTwin
+from veritwin.core.mcp_bridge import (
+    MCP_PROTOCOL_STATEFUL,
+    MCP_PROTOCOL_STATELESS,
+    ElicitationMode,
+    MCPBridge,
+)
 from veritwin.core.registry import TwinRegistry, default_registry
 from veritwin.core.snapshot import (
     BranchAlreadyExistsError,
@@ -74,6 +80,10 @@ class CreateBranchRequest(BaseModel):
     checkout: bool = False
 
 
+class MCPConfigRequest(BaseModel):
+    elicitation_mode: ElicitationMode
+
+
 @dataclass(frozen=True, slots=True)
 class ServerConfig:
     """Configuration controlling a VeriTwin runtime instance."""
@@ -84,6 +94,7 @@ class ServerConfig:
     seeds: dict[str, dict[str, Any]] | None = None
     use_default_seeds: bool = False
     auto_snapshot_mutations: bool = False
+    elicitation_mode: ElicitationMode = "auto"
 
 
 class VeriTwinRuntime:
@@ -117,6 +128,11 @@ class VeriTwinRuntime:
 
             baseline = self.store.snapshot(label="initial")
             self.baseline_snapshot_id = baseline.snapshot_id
+            self.mcp_bridge = MCPBridge(
+                list(self.active_twins.values()),
+                lambda: self.store.connection,
+                elicitation_mode=config.elicitation_mode,
+            )
         except Exception:
             self.store.close()
             raise
@@ -180,6 +196,9 @@ def create_app(
             twin.build_router(lambda: active_runtime.store.connection),
             prefix=twin.meta.mount_prefix,
         )
+
+    app.include_router(active_runtime.mcp_bridge.build_stateless_router(), prefix="/mcp")
+    app.include_router(active_runtime.mcp_bridge.build_stateful_router(), prefix="/mcp-legacy")
 
     @app.get("/health", tags=["control"])
     async def health() -> dict[str, Any]:
@@ -298,12 +317,28 @@ def create_app(
             "latency_ms": round(latency_ms, 3),
         }
 
+    @app.get("/_veritwin/mcp/config", tags=["control"])
+    async def get_mcp_config() -> dict[str, Any]:
+        return {
+            "elicitation_mode": active_runtime.mcp_bridge.elicitation_mode,
+            "stateless_protocol_version": MCP_PROTOCOL_STATELESS,
+            "stateful_protocol_version": MCP_PROTOCOL_STATEFUL,
+            "tool_count": active_runtime.mcp_bridge.tool_count,
+            "active_sessions": active_runtime.mcp_bridge.active_session_count,
+        }
+
+    @app.post("/_veritwin/mcp/config", tags=["control"])
+    async def update_mcp_config(body: MCPConfigRequest) -> dict[str, Any]:
+        active_runtime.mcp_bridge.set_elicitation_mode(body.elicitation_mode)
+        return {"elicitation_mode": active_runtime.mcp_bridge.elicitation_mode}
+
     return app
 
 
 __all__ = [
     "CreateBranchRequest",
     "CreateSnapshotRequest",
+    "MCPConfigRequest",
     "ServerConfig",
     "VeriTwinRuntime",
     "create_app",
