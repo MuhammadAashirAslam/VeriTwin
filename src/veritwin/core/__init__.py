@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+from veritwin.core.chaos import (
+    ChaosAction,
+    ChaosEngine,
+    ChaosMatch,
+    ChaosMiddleware,
+    ChaosRule,
+    ChaosTriggerEvent,
+    mutate_json_path,
+)
 from veritwin.core.contracts import (
     INTERNAL_TABLE_PREFIX,
     SQLITE_INTERNAL_PREFIX,
@@ -64,6 +73,12 @@ __all__ = [
     "BranchError",
     "BranchInfo",
     "BranchNotFoundError",
+    "ChaosAction",
+    "ChaosEngine",
+    "ChaosMatch",
+    "ChaosMiddleware",
+    "ChaosRule",
+    "ChaosTriggerEvent",
     "DiffEngine",
     "ElicitationMode",
     "EvaluationReport",
@@ -92,4 +107,5 @@ __all__ = [
     "configure_sqlite_connection",
     "default_registry",
     "matches_where",
+    "mutate_json_path",
 ]

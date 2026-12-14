@@ -14,12 +14,19 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from veritwin import __version__
+from veritwin.core.chaos import (
+    ChaosEngine,
+    ChaosMiddleware,
+    ChaosRule,
+)
 from veritwin.core.contracts import BaseTwin
 from veritwin.core.mcp_bridge import (
     MCP_PROTOCOL_STATEFUL,
     MCP_PROTOCOL_STATELESS,
     ElicitationMode,
     MCPBridge,
+    MCPPostHookResult,
+    MCPPreHookResult,
 )
 from veritwin.core.registry import TwinRegistry, default_registry
 from veritwin.core.snapshot import (
@@ -95,6 +102,7 @@ class ServerConfig:
     use_default_seeds: bool = False
     auto_snapshot_mutations: bool = False
     elicitation_mode: ElicitationMode = "auto"
+    chaos_rules: tuple[ChaosRule, ...] = ()
 
 
 class VeriTwinRuntime:
@@ -128,10 +136,49 @@ class VeriTwinRuntime:
 
             baseline = self.store.snapshot(label="initial")
             self.baseline_snapshot_id = baseline.snapshot_id
+            self.chaos_engine = ChaosEngine(config.chaos_rules)
+
+            async def _mcp_pre_chaos(
+                service: str,
+                tool_name: str,
+                _args: dict[str, Any],
+            ) -> MCPPreHookResult:
+                import asyncio
+
+                decision = self.chaos_engine.evaluate_pre_mcp(service, tool_name)
+                if decision.latency_ms > 0:
+                    await asyncio.sleep(decision.latency_ms / 1000.0)
+                return MCPPreHookResult(
+                    short_circuit_error=decision.short_circuit_jsonrpc,
+                    status_code=decision.short_circuit_status or 200,
+                    injected_faults=tuple(e.to_dict() for e in decision.events),
+                    context=decision.matched_post_calls,
+                )
+
+            async def _mcp_post_chaos(
+                _service: str,
+                tool_name: str,
+                result: Any,
+                context: Any,
+            ) -> MCPPostHookResult:
+                if not context:
+                    return MCPPostHookResult(result=result)
+                mutated, post_events = self.chaos_engine.apply_post_mcp(
+                    tool_name=tool_name,
+                    result_payload=result,
+                    matched_calls=context,
+                )
+                return MCPPostHookResult(
+                    result=mutated,
+                    injected_faults=tuple(e.to_dict() for e in post_events),
+                )
+
             self.mcp_bridge = MCPBridge(
                 list(self.active_twins.values()),
                 lambda: self.store.connection,
                 elicitation_mode=config.elicitation_mode,
+                pre_hook=_mcp_pre_chaos,
+                post_hook=_mcp_post_chaos,
             )
         except Exception:
             self.store.close()
@@ -190,6 +237,11 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.runtime = active_runtime
+    app.add_middleware(
+        ChaosMiddleware,
+        engine=active_runtime.chaos_engine,
+        get_mount_prefixes=lambda: active_runtime.mount_prefixes,
+    )
 
     for twin in active_runtime.active_twins.values():
         app.include_router(
@@ -331,6 +383,32 @@ def create_app(
     async def update_mcp_config(body: MCPConfigRequest) -> dict[str, Any]:
         active_runtime.mcp_bridge.set_elicitation_mode(body.elicitation_mode)
         return {"elicitation_mode": active_runtime.mcp_bridge.elicitation_mode}
+
+    @app.get("/_veritwin/chaos/rules", tags=["control"])
+    async def list_chaos_rules() -> dict[str, Any]:
+        return {"rules": [r.model_dump() for r in active_runtime.chaos_engine.list_rules()]}
+
+    @app.put("/_veritwin/chaos/rules", tags=["control"])
+    async def replace_chaos_rules(rules: list[ChaosRule]) -> dict[str, Any]:
+        active_runtime.chaos_engine.set_rules(rules)
+        return {"rules": [r.model_dump() for r in active_runtime.chaos_engine.list_rules()]}
+
+    @app.post("/_veritwin/chaos/rules", status_code=201, tags=["control"])
+    async def add_chaos_rule(rule: ChaosRule) -> JSONResponse:
+        active_runtime.chaos_engine.add_rule(rule)
+        return JSONResponse(content=rule.model_dump(), status_code=201)
+
+    @app.delete("/_veritwin/chaos/rules/{rule_id}", tags=["control"])
+    async def delete_chaos_rule(rule_id: str) -> dict[str, Any]:
+        removed = active_runtime.chaos_engine.remove_rule(rule_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail=f"Chaos rule {rule_id!r} not found.")
+        return {"deleted": rule_id}
+
+    @app.post("/_veritwin/chaos/reset", tags=["control"])
+    async def reset_chaos_counters() -> dict[str, Any]:
+        active_runtime.chaos_engine.reset_counters()
+        return {"reset": True}
 
     return app
 
