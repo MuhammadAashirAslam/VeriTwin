@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -9,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Self
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -20,11 +21,13 @@ from veritwin.core.chaos import (
     ChaosRule,
 )
 from veritwin.core.contracts import BaseTwin
+from veritwin.core.journal import EventJournal, JournalMiddleware
 from veritwin.core.mcp_bridge import (
     MCP_PROTOCOL_STATEFUL,
     MCP_PROTOCOL_STATELESS,
     ElicitationMode,
     MCPBridge,
+    MCPCallRecord,
     MCPPostHookResult,
     MCPPreHookResult,
 )
@@ -137,14 +140,13 @@ class VeriTwinRuntime:
             baseline = self.store.snapshot(label="initial")
             self.baseline_snapshot_id = baseline.snapshot_id
             self.chaos_engine = ChaosEngine(config.chaos_rules)
+            self.journal = EventJournal()
 
             async def _mcp_pre_chaos(
                 service: str,
                 tool_name: str,
                 _args: dict[str, Any],
             ) -> MCPPreHookResult:
-                import asyncio
-
                 decision = self.chaos_engine.evaluate_pre_mcp(service, tool_name)
                 if decision.latency_ms > 0:
                     await asyncio.sleep(decision.latency_ms / 1000.0)
@@ -173,12 +175,42 @@ class VeriTwinRuntime:
                     injected_faults=tuple(e.to_dict() for e in post_events),
                 )
 
+            def _mcp_journal_hook(record: MCPCallRecord) -> None:
+                self.journal.record(
+                    protocol="mcp",
+                    service=record.service,
+                    method="tools/call",
+                    path_or_tool=record.tool_name,
+                    request_headers={"mcp-protocol-version": record.protocol_version},
+                    request_body=record.arguments,
+                    status_code=record.status_code,
+                    response_body=record.response_payload,
+                    latency_ms=record.latency_ms,
+                    mutated_state=record.mutated_state,
+                    snapshot_before_id=record.snapshot_before_id,
+                    snapshot_after_id=record.snapshot_after_id,
+                    injected_faults=record.injected_faults,
+                )
+
+            def _mcp_snap_before() -> str | None:
+                if config.auto_snapshot_mutations:
+                    return self.store.snapshot(label="pre:mcp").snapshot_id
+                return self.store.current_snapshot_id
+
+            def _mcp_snap_after() -> str | None:
+                if config.auto_snapshot_mutations:
+                    return self.store.snapshot(label="post:mcp").snapshot_id
+                return None
+
             self.mcp_bridge = MCPBridge(
                 list(self.active_twins.values()),
                 lambda: self.store.connection,
                 elicitation_mode=config.elicitation_mode,
                 pre_hook=_mcp_pre_chaos,
                 post_hook=_mcp_post_chaos,
+                journal_hook=_mcp_journal_hook,
+                snapshot_before_hook=_mcp_snap_before,
+                snapshot_after_hook=_mcp_snap_after,
             )
         except Exception:
             self.store.close()
@@ -237,10 +269,19 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.runtime = active_runtime
+    # Starlette executes middleware in LIFO order: register Chaos first, Journal outermost.
     app.add_middleware(
         ChaosMiddleware,
         engine=active_runtime.chaos_engine,
         get_mount_prefixes=lambda: active_runtime.mount_prefixes,
+    )
+    app.add_middleware(
+        JournalMiddleware,
+        journal=active_runtime.journal,
+        get_mount_prefixes=lambda: active_runtime.mount_prefixes,
+        auto_snapshot_mutations=active_runtime.config.auto_snapshot_mutations,
+        get_current_snapshot_id=lambda: active_runtime.store.current_snapshot_id,
+        take_snapshot=lambda label: active_runtime.store.snapshot(label=label).snapshot_id,
     )
 
     for twin in active_runtime.active_twins.values():
@@ -409,6 +450,37 @@ def create_app(
     async def reset_chaos_counters() -> dict[str, Any]:
         active_runtime.chaos_engine.reset_counters()
         return {"reset": True}
+
+    @app.get("/_veritwin/events", tags=["control"])
+    async def list_events(
+        service: str | None = Query(default=None),
+        protocol: str | None = Query(default=None),
+        since_step: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        events = active_runtime.journal.list_events(
+            service=service,
+            protocol=protocol,
+            since_step=since_step,
+        )
+        return {"events": [evt.to_dict() for evt in events]}
+
+    @app.delete("/_veritwin/events", tags=["control"])
+    async def clear_events() -> dict[str, Any]:
+        active_runtime.journal.clear()
+        return {"cleared": True}
+
+    @app.websocket("/_veritwin/ws/events")
+    async def stream_events(websocket: WebSocket) -> None:
+        await websocket.accept()
+        queue = active_runtime.journal.subscribe()
+        try:
+            while True:
+                event_payload = await queue.get()
+                await websocket.send_json(event_payload)
+        except WebSocketDisconnect:
+            return
+        finally:
+            active_runtime.journal.unsubscribe(queue)
 
     return app
 

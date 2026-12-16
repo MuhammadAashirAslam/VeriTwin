@@ -31,6 +31,12 @@ from veritwin.core.diff import (
     StateDiff,
     matches_where,
 )
+from veritwin.core.journal import (
+    BoundaryEnvelope,
+    BoundaryProtocol,
+    EventJournal,
+    JournalMiddleware,
+)
 from veritwin.core.mcp_bridge import (
     MCP_PROTOCOL_STATEFUL,
     MCP_PROTOCOL_STATELESS,
@@ -46,6 +52,14 @@ from veritwin.core.registry import (
     TwinRegistry,
     TwinRegistryError,
     default_registry,
+)
+from veritwin.core.replay import (
+    EnvelopeTape,
+    ReplayEngine,
+    ReplayPlan,
+    ReplayResult,
+    ReplaySource,
+    ReplayStepOutcome,
 )
 from veritwin.core.snapshot import (
     DEFAULT_BRANCH,
@@ -69,6 +83,8 @@ __all__ = [
     "SQLITE_INTERNAL_PREFIX",
     "TWIN_ENTRYPOINT_GROUP",
     "BaseTwin",
+    "BoundaryEnvelope",
+    "BoundaryProtocol",
     "BranchAlreadyExistsError",
     "BranchError",
     "BranchInfo",
@@ -81,15 +97,23 @@ __all__ = [
     "ChaosTriggerEvent",
     "DiffEngine",
     "ElicitationMode",
+    "EnvelopeTape",
     "EvaluationReport",
+    "EventJournal",
     "InvariantEvaluator",
     "InvariantResult",
     "InvariantRule",
     "InvariantRuleType",
+    "JournalMiddleware",
     "MCPBridge",
     "MCPSession",
     "MCPToolHandler",
     "MCPToolSpec",
+    "ReplayEngine",
+    "ReplayPlan",
+    "ReplayResult",
+    "ReplaySource",
+    "ReplayStepOutcome",
     "RowChange",
     "SQLiteRowDiffEngine",
     "SQLiteSnapshotStore",
