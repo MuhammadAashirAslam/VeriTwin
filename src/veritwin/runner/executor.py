@@ -411,8 +411,10 @@ class ScenarioExecutor:
         pass_count = sum(1 for t in trials if t.passed)
         total_duration_ms = (time.perf_counter_ns() - suite_start) / 1_000_000.0
         mean_reset_ms = sum(reset_latencies) / len(reset_latencies) if reset_latencies else 0.0
-        pass_at_k = 1.0 if pass_count >= 1 else 0.0
-        pass_power_k = (pass_count / total_trials) ** total_trials
+        from veritwin.runner.reporters import compute_pass_at_k, compute_pass_power_k
+
+        pass_at_k = compute_pass_at_k(pass_count, total_trials)
+        pass_power_k = compute_pass_power_k(pass_count, total_trials)
 
         return ScenarioResult(
             scenario_name=scenario.name,
