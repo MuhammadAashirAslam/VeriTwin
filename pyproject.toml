@@ -56,6 +56,9 @@ dev = [
     "stripe>=11.0,<15.0",
 ]
 
+[project.scripts]
+veritwin = "veritwin.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/MuhammadAashirAslam/VeriTwin"
 Repository = "https://github.com/MuhammadAashirAslam/VeriTwin"

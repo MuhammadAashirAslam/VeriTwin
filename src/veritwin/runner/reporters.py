@@ -161,13 +161,13 @@ def render_rich_report(suite: SuiteReport, *, console: Console | None = None) ->
     recording = console is None
 
     table = Table(title="VeriTwin Evaluation Summary", show_lines=False)
-    table.add_column("Scenario", style="bold")
-    table.add_column("Trials", justify="right")
-    table.add_column("pass@k", justify="right")
-    table.add_column("pass^k", justify="right")
-    table.add_column("95% CI", justify="right")
-    table.add_column("Reset (ms)", justify="right")
-    table.add_column("Status", justify="center")
+    table.add_column("Scenario", style="bold", no_wrap=True)
+    table.add_column("Trials", justify="right", no_wrap=True)
+    table.add_column("pass@k", justify="right", no_wrap=True)
+    table.add_column("pass^k", justify="right", no_wrap=True)
+    table.add_column("95% CI", justify="right", no_wrap=True)
+    table.add_column("Reset (ms)", justify="right", no_wrap=True)
+    table.add_column("Status", justify="center", no_wrap=True)
 
     for scenario in suite.scenarios:
         ci_low, ci_high = wilson_ci_95(scenario.pass_count, scenario.trials_requested)

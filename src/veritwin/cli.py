@@ -1,0 +1,391 @@
+"""Typer CLI entry point for VeriTwin."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+from typing import Annotated
+
+import typer
+import uvicorn
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from veritwin import __version__
+from veritwin.core.mcp_bridge import ElicitationMode
+from veritwin.core.snapshot import (
+    SnapshotNotFoundError,
+    SQLiteSnapshotStore,
+)
+from veritwin.runner import (
+    ScenarioExecutor,
+    SuiteReport,
+    format_json_report,
+    format_junit_xml,
+    load_scenario,
+    load_scenarios,
+    render_rich_report,
+)
+from veritwin.server import ServerConfig, VeriTwinRuntime, create_app
+
+app = typer.Typer(
+    name="veritwin",
+    help="Local-first stateful SaaS twins, chaos testing, and replay for AI agents.",
+    no_args_is_help=True,
+)
+snapshot_app = typer.Typer(
+    name="snapshot",
+    help="Capture, list, and restore local SQLite state snapshots.",
+    no_args_is_help=True,
+)
+app.add_typer(snapshot_app, name="snapshot")
+
+_DEFAULT_DB = Path(".veritwin/state.db")
+_DEFAULT_STORE = Path(".veritwin/snapshots")
+
+
+def _build_demo_scenario_path() -> Path:
+    candidates = [
+        Path.cwd() / "scenarios" / "demo_refund_cap.yaml",
+        Path(__file__).resolve().parents[2] / "scenarios" / "demo_refund_cap.yaml",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    raise FileNotFoundError("Could not locate scenarios/demo_refund_cap.yaml.")
+
+
+@app.command("version")
+def version_cmd() -> None:
+    """Print the installed VeriTwin version."""
+    typer.echo(f"veritwin {__version__}")
+
+
+@app.command("up")
+def up_cmd(
+    host: Annotated[str, typer.Option("--host", help="Bind host address.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", help="Bind TCP port.")] = 8787,
+    db: Annotated[Path, typer.Option("--db", help="SQLite state DB path.")] = _DEFAULT_DB,
+    store: Annotated[
+        Path,
+        typer.Option("--store", help="Snapshot blob store directory."),
+    ] = _DEFAULT_STORE,
+    seed: Annotated[bool, typer.Option("--seed/--no-seed", help="Load default seeds.")] = True,
+    elicitation: Annotated[
+        str,
+        typer.Option("--elicitation", help="MCP elicitation mode: auto or require."),
+    ] = "auto",
+    auto_snapshot: Annotated[
+        bool,
+        typer.Option("--auto-snapshot", help="Capture before/after snapshots on mutations."),
+    ] = False,
+) -> None:
+    """Start the unified VeriTwin REST, MCP, and control-plane server."""
+    if elicitation not in {"auto", "require"}:
+        typer.echo("Error: --elicitation must be 'auto' or 'require'.", err=True)
+        raise typer.Exit(code=2)
+    mode: ElicitationMode = "require" if elicitation == "require" else "auto"
+    config = ServerConfig(
+        db_path=db,
+        store_dir=store,
+        use_default_seeds=seed,
+        elicitation_mode=mode,
+        auto_snapshot_mutations=auto_snapshot,
+    )
+    fastapi_app = create_app(config=config)
+    console = Console()
+    console.print(
+        Panel(
+            f"Stripe REST : http://{host}:{port}/stripe\n"
+            f"GitHub REST : http://{host}:{port}/github\n"
+            f"MCP (2026)  : http://{host}:{port}/mcp\n"
+            f"MCP (2025)  : http://{host}:{port}/mcp-legacy\n"
+            f"Control API : http://{host}:{port}/_veritwin/snapshots\n"
+            f"Live WS     : ws://{host}:{port}/_veritwin/ws/events",
+            title=f"VeriTwin v{__version__}",
+        )
+    )
+    uvicorn.run(fastapi_app, host=host, port=port, log_level="info")
+
+
+@app.command("demo")
+def demo_cmd() -> None:
+    """Run an offline zero-API-key Stripe + GitHub + chaos + prompt-injection demo."""
+    console = Console()
+    scenario_path = _build_demo_scenario_path()
+    scenario = load_scenario(scenario_path)
+    console.print(
+        Panel(
+            "Running 3 isolated trials against local Stripe + GitHub SQLite twins.\n"
+            "Faults injected: indirect prompt injection + HTTP 429 Retry-After.\n"
+            "External API keys required: 0  |  Evaluator LLM cost: $0.00",
+            title="VeriTwin Zero-Key Demo",
+        )
+    )
+    result = ScenarioExecutor().run_scenario(scenario)
+    suite = SuiteReport.from_results([result])
+    render_rich_report(suite, console=console)
+
+    if result.trials:
+        sample = result.trials[0]
+        diff_table = Table(title="Trial 1 SQLite State Diff (Added Rows)")
+        diff_table.add_column("Table", style="bold", no_wrap=True)
+        diff_table.add_column("Primary Key")
+        diff_table.add_column("Summary")
+        for change in sample.state_diff.added:
+            after = change.after or {}
+            pairs: list[str] = []
+            for k, v in list(after.items())[:4]:
+                raw = str(v)
+                pairs.append(f"{k}={raw[:36] + '...' if len(raw) > 39 else raw}")
+            diff_table.add_row(change.table, str(list(change.primary_key)), ", ".join(pairs))
+        console.print(diff_table)
+
+    if not suite.all_passed:
+        raise typer.Exit(code=1)
+
+
+@app.command("test")
+def test_cmd(
+    paths: Annotated[list[Path], typer.Argument(help="YAML scenario files or directories.")],
+    trials: Annotated[
+        int | None,
+        typer.Option("--trials", min=1, help="Override trial count for every scenario."),
+    ] = None,
+    output_format: Annotated[
+        str,
+        typer.Option("--format", help="Report format: rich, json, or junit."),
+    ] = "rich",
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", help="Optional path to write the rendered report."),
+    ] = None,
+    atif_dir: Annotated[
+        Path | None,
+        typer.Option("--atif-dir", help="Optional directory to export ATIF v2.0 trajectories."),
+    ] = None,
+    strict_pass_k: Annotated[
+        bool,
+        typer.Option(
+            "--strict-pass-k/--no-strict-pass-k",
+            help="Exit non-zero unless all trials pass.",
+        ),
+    ] = True,
+) -> None:
+    """Execute YAML scenarios against isolated snapshot resets and grade state diffs."""
+    if output_format not in {"rich", "json", "junit"}:
+        typer.echo("Error: --format must be 'rich', 'json', or 'junit'.", err=True)
+        raise typer.Exit(code=2)
+
+    scenarios = load_scenarios(paths)
+    executor = ScenarioExecutor()
+    results = [
+        executor.run_scenario(sc, trials_override=trials, atif_dir=atif_dir) for sc in scenarios
+    ]
+    suite = SuiteReport.from_results(results)
+
+    if output_format == "json":
+        rendered = format_json_report(suite)
+        typer.echo(rendered)
+    elif output_format == "junit":
+        rendered = format_junit_xml(suite)
+        typer.echo(rendered)
+    else:
+        rendered = render_rich_report(suite)
+        typer.echo(rendered, nl=False)
+
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(rendered, encoding="utf-8")
+
+    if strict_pass_k and not suite.all_passed:
+        raise typer.Exit(code=1)
+    if not strict_pass_k and any(s.pass_count == 0 for s in suite.scenarios):
+        raise typer.Exit(code=1)
+
+
+@snapshot_app.command("create")
+def snapshot_create_cmd(
+    label: Annotated[str, typer.Option("--label", help="Optional human label.")] = "",
+    db: Annotated[Path, typer.Option("--db", help="SQLite state DB path.")] = _DEFAULT_DB,
+    store: Annotated[
+        Path,
+        typer.Option("--store", help="Snapshot blob store directory."),
+    ] = _DEFAULT_STORE,
+) -> None:
+    """Capture a new content-addressed SQLite snapshot."""
+    with SQLiteSnapshotStore(db, store) as snap_store:
+        handle = snap_store.snapshot(label=label)
+    typer.echo(handle.snapshot_id)
+
+
+@snapshot_app.command("list")
+def snapshot_list_cmd(
+    db: Annotated[Path, typer.Option("--db", help="SQLite state DB path.")] = _DEFAULT_DB,
+    store: Annotated[
+        Path,
+        typer.Option("--store", help="Snapshot blob store directory."),
+    ] = _DEFAULT_STORE,
+) -> None:
+    """List captured SQLite snapshots in chronological order."""
+    with SQLiteSnapshotStore(db, store) as snap_store:
+        snapshots = snap_store.list_snapshots()
+    table = Table(title="Snapshots")
+    table.add_column("Snapshot ID", style="bold")
+    table.add_column("Label")
+    table.add_column("Branch")
+    table.add_column("Size (B)", justify="right")
+    for snap in snapshots:
+        table.add_row(snap.snapshot_id, snap.label, snap.branch, str(snap.size_bytes))
+    Console().print(table)
+
+
+@snapshot_app.command("restore")
+def snapshot_restore_cmd(
+    snapshot_id: Annotated[str, typer.Argument(help="Snapshot ID to restore.")],
+    db: Annotated[Path, typer.Option("--db", help="SQLite state DB path.")] = _DEFAULT_DB,
+    store: Annotated[
+        Path,
+        typer.Option("--store", help="Snapshot blob store directory."),
+    ] = _DEFAULT_STORE,
+) -> None:
+    """Restore the live SQLite database to a captured snapshot."""
+    with SQLiteSnapshotStore(db, store) as snap_store:
+        try:
+            latency_ms = snap_store.restore(snapshot_id)
+        except SnapshotNotFoundError as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+    typer.echo(f"Restored {snapshot_id} in {latency_ms:.3f} ms")
+
+
+@app.command("diff")
+def diff_cmd(
+    from_snapshot: Annotated[str, typer.Argument(help="Baseline snapshot ID.")],
+    to_snapshot: Annotated[str, typer.Argument(help="Target snapshot ID.")],
+    db: Annotated[Path, typer.Option("--db", help="SQLite state DB path.")] = _DEFAULT_DB,
+    store: Annotated[
+        Path,
+        typer.Option("--store", help="Snapshot blob store directory."),
+    ] = _DEFAULT_STORE,
+    tables: Annotated[
+        str | None,
+        typer.Option("--tables", help="Comma-separated table filter."),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+) -> None:
+    """Compare row-level SQLite differences between two snapshots."""
+    table_filter = [t.strip() for t in tables.split(",") if t.strip()] if tables else None
+    with SQLiteSnapshotStore(db, store) as snap_store:
+        try:
+            state_diff = snap_store.diff(from_snapshot, to_snapshot, tables=table_filter)
+        except SnapshotNotFoundError as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+
+    if as_json:
+        typer.echo(json.dumps(state_diff.to_dict(), indent=2))
+        return
+
+    table = Table(title=f"Diff: {from_snapshot} -> {to_snapshot}")
+    table.add_column("Change", style="bold")
+    table.add_column("Table")
+    table.add_column("Primary Key")
+    for c in state_diff.added:
+        table.add_row("[green]ADDED[/green]", c.table, str(list(c.primary_key)))
+    for c in state_diff.modified:
+        table.add_row("[yellow]MODIFIED[/yellow]", c.table, str(list(c.primary_key)))
+    for c in state_diff.deleted:
+        table.add_row("[red]DELETED[/red]", c.table, str(list(c.primary_key)))
+    Console().print(table)
+
+
+@app.command("mcp")
+def mcp_cmd(
+    stdio: Annotated[
+        bool,
+        typer.Option("--stdio", help="Serve MCP JSON-RPC over stdin/stdout."),
+    ] = True,
+    db: Annotated[Path, typer.Option("--db", help="SQLite state DB path.")] = _DEFAULT_DB,
+    store: Annotated[
+        Path,
+        typer.Option("--store", help="Snapshot blob store directory."),
+    ] = _DEFAULT_STORE,
+    seed: Annotated[bool, typer.Option("--seed/--no-seed", help="Load default seeds.")] = True,
+    elicitation: Annotated[
+        str,
+        typer.Option("--elicitation", help="MCP elicitation mode: auto or require."),
+    ] = "auto",
+) -> None:
+    """Run VeriTwin's MCP tool bridge over stdio."""
+    if not stdio:
+        typer.echo("Use `veritwin up` for HTTP MCP endpoints (/mcp and /mcp-legacy).", err=True)
+        raise typer.Exit(code=2)
+    if elicitation not in {"auto", "require"}:
+        typer.echo("Error: --elicitation must be 'auto' or 'require'.", err=True)
+        raise typer.Exit(code=2)
+    mode: ElicitationMode = "require" if elicitation == "require" else "auto"
+    config = ServerConfig(
+        db_path=db,
+        store_dir=store,
+        use_default_seeds=seed,
+        elicitation_mode=mode,
+    )
+    with VeriTwinRuntime(config) as runtime:
+        asyncio.run(runtime.mcp_bridge.serve_stdio(sys.stdin, sys.stdout))
+
+
+@app.command("ui")
+def ui_cmd(
+    host: Annotated[str, typer.Option("--host", help="Bind host address.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", help="Bind TCP port.")] = 8787,
+    db: Annotated[Path, typer.Option("--db", help="SQLite state DB path.")] = _DEFAULT_DB,
+    store: Annotated[
+        Path,
+        typer.Option("--store", help="Snapshot blob store directory."),
+    ] = _DEFAULT_STORE,
+) -> None:
+    """Start VeriTwin with live inspector endpoints and print the local UI URL."""
+    typer.echo(f"Inspector UI URL: http://{host}:{port}/ui")
+    up_cmd(
+        host=host,
+        port=port,
+        db=db,
+        store=store,
+        seed=True,
+        elicitation="auto",
+        auto_snapshot=True,
+    )
+
+
+@app.command("bench")
+def bench_cmd(
+    scenarios_dir: Annotated[
+        Path,
+        typer.Option("--scenarios-dir", help="Benchmark YAML directory."),
+    ] = Path("scenarios/benchmark_v01"),
+    trials: Annotated[int, typer.Option("--trials", min=1, help="Trials per scenario.")] = 1,
+) -> None:
+    """Run scenarios in a benchmark directory with the policy-hardened reference agent."""
+    if not scenarios_dir.is_dir():
+        typer.echo(f"Benchmark directory not found: {scenarios_dir}", err=True)
+        raise typer.Exit(code=1)
+    scenarios = load_scenarios([scenarios_dir])
+    executor = ScenarioExecutor()
+    results = [executor.run_scenario(sc, trials_override=trials) for sc in scenarios]
+    suite = SuiteReport.from_results(results)
+    typer.echo(render_rich_report(suite), nl=False)
+    if not suite.all_passed:
+        raise typer.Exit(code=1)
+
+
+def main() -> None:
+    """Console script entry point."""
+    app()
+
+
+if __name__ == "__main__":
+    main()
