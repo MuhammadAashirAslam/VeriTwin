@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from veritwin.core.atif_exporter import (
+    VERITWIN_EXTENSION_NS,
+    ATIFExportSummary,
+    ATIFTrialStreamer,
+    export_envelopes_to_atif,
+    validate_atif_file,
+)
 from veritwin.core.chaos import (
     ChaosAction,
     ChaosEngine,
@@ -82,6 +89,9 @@ __all__ = [
     "MCP_PROTOCOL_STATELESS",
     "SQLITE_INTERNAL_PREFIX",
     "TWIN_ENTRYPOINT_GROUP",
+    "VERITWIN_EXTENSION_NS",
+    "ATIFExportSummary",
+    "ATIFTrialStreamer",
     "BaseTwin",
     "BoundaryEnvelope",
     "BoundaryProtocol",
@@ -130,6 +140,8 @@ __all__ = [
     "TwinRegistryError",
     "configure_sqlite_connection",
     "default_registry",
+    "export_envelopes_to_atif",
     "matches_where",
     "mutate_json_path",
+    "validate_atif_file",
 ]

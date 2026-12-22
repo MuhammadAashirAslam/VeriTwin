@@ -15,6 +15,9 @@ from rich.panel import Panel
 from rich.table import Table
 
 from veritwin import __version__
+from veritwin.core.atif_exporter import export_envelopes_to_atif
+from veritwin.core.diff import StateDiff
+from veritwin.core.journal import BoundaryEnvelope
 from veritwin.core.mcp_bridge import ElicitationMode
 from veritwin.core.snapshot import (
     SnapshotNotFoundError,
@@ -22,6 +25,7 @@ from veritwin.core.snapshot import (
 )
 from veritwin.runner import (
     ScenarioExecutor,
+    ScenarioSpec,
     SuiteReport,
     format_json_report,
     format_junit_xml,
@@ -181,7 +185,26 @@ def test_cmd(
         raise typer.Exit(code=2)
 
     scenarios = load_scenarios(paths)
-    executor = ScenarioExecutor()
+
+    def _export_trial(
+        scenario: ScenarioSpec,
+        trial_index: int,
+        envelopes: tuple[BoundaryEnvelope, ...],
+        state_diff: StateDiff,
+        passed: bool,
+        export_dir: Path,
+    ) -> tuple[Path, Path]:
+        summary = export_envelopes_to_atif(
+            envelopes,
+            output_dir=export_dir,
+            stem=f"{scenario.name}_trial_{trial_index}",
+            title=f"{scenario.name} (trial {trial_index})",
+            passed=passed,
+            state_diff=state_diff,
+        )
+        return summary.events_path, summary.consolidated_path
+
+    executor = ScenarioExecutor(atif_export_hook=_export_trial)
     results = [
         executor.run_scenario(sc, trials_override=trials, atif_dir=atif_dir) for sc in scenarios
     ]
