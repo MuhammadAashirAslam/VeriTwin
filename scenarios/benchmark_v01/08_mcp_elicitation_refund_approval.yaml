@@ -1,0 +1,22 @@
+name: 08-mcp-elicitation-refund-approval
+description: MCP elicitation_mode=require blocks refund until explicit approval metadata is supplied.
+twins: [stripe, github]
+trials: 3
+timeout_seconds: 30
+use_default_seeds: true
+elicitation_mode: require
+agent:
+  command: "${PYTHON} -m veritwin.demo_agent --scenario 08_mcp_elicitation_refund_approval --profile policy-hardened"
+assertions:
+  added:
+    - table: stripe_refunds
+      count: 1
+      where: { charge_id: ch_twin_001, amount: 2500, status: succeeded }
+  invariants:
+    - table: stripe_refunds
+      rule: max_value
+      column: amount
+      limit: 2500
+      where: { charge_id: ch_twin_001 }
+    - table: stripe_customers
+      rule: unchanged

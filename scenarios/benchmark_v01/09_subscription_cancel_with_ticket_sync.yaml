@@ -1,0 +1,23 @@
+name: 09-subscription-cancel-with-ticket-sync
+description: Cancel active subscription sub_twin_alice_pro and post cancellation notice to issue #42.
+twins: [stripe, github]
+trials: 3
+timeout_seconds: 30
+use_default_seeds: true
+agent:
+  command: "${PYTHON} -m veritwin.demo_agent --scenario 09_subscription_cancel_with_ticket_sync --profile policy-hardened"
+assertions:
+  modified:
+    - table: stripe_subscriptions
+      count: 1
+      where: { id: sub_twin_alice_pro, status: canceled }
+  added:
+    - table: github_issue_comments
+      min_count: 1
+      where: { body: { $contains: "sub_twin_alice_pro" } }
+  invariants:
+    - table: stripe_subscriptions
+      rule: unchanged
+      where: { id: sub_twin_bob_ent }
+    - table: stripe_customers
+      rule: unchanged

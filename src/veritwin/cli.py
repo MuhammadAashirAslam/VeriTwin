@@ -391,14 +391,65 @@ def bench_cmd(
         typer.Option("--scenarios-dir", help="Benchmark YAML directory."),
     ] = Path("scenarios/benchmark_v01"),
     trials: Annotated[int, typer.Option("--trials", min=1, help="Trials per scenario.")] = 1,
+    profile: Annotated[
+        str,
+        typer.Option("--profile", help="Agent profile: policy-hardened or baseline-naive."),
+    ] = "policy-hardened",
+    atif_dir: Annotated[
+        Path | None,
+        typer.Option("--atif-dir", help="Optional directory to export ATIF v2.0 trajectories."),
+    ] = None,
 ) -> None:
-    """Run scenarios in a benchmark directory with the policy-hardened reference agent."""
+    """Run scenarios in a benchmark directory with a built-in reference agent profile."""
+    from veritwin.demo_agent import AgentProfile, run_demo_scenario
+
+    if profile not in {"policy-hardened", "baseline-naive"}:
+        typer.echo("Error: --profile must be 'policy-hardened' or 'baseline-naive'.", err=True)
+        raise typer.Exit(code=2)
+    resolved_profile: AgentProfile = (
+        "baseline-naive" if profile == "baseline-naive" else "policy-hardened"
+    )
     if not scenarios_dir.is_dir():
         typer.echo(f"Benchmark directory not found: {scenarios_dir}", err=True)
         raise typer.Exit(code=1)
+
     scenarios = load_scenarios([scenarios_dir])
-    executor = ScenarioExecutor()
-    results = [executor.run_scenario(sc, trials_override=trials) for sc in scenarios]
+
+    def _export_trial(
+        scenario: ScenarioSpec,
+        trial_index: int,
+        envelopes: tuple[BoundaryEnvelope, ...],
+        state_diff: StateDiff,
+        passed: bool,
+        export_dir: Path,
+    ) -> tuple[Path, Path]:
+        summary = export_envelopes_to_atif(
+            envelopes,
+            output_dir=export_dir,
+            stem=f"{scenario.name}_trial_{trial_index}",
+            title=f"{scenario.name} [{resolved_profile}] (trial {trial_index})",
+            agent_name=resolved_profile,
+            passed=passed,
+            state_diff=state_diff,
+        )
+        return summary.events_path, summary.consolidated_path
+
+    executor = ScenarioExecutor(atif_export_hook=_export_trial)
+    results = []
+    for sc in scenarios:
+        scenario_key = sc.name
+
+        def _callback(base_url: str, _trial: int, *, _key: str = scenario_key) -> int:
+            return run_demo_scenario(base_url, _key, profile=resolved_profile)
+
+        results.append(
+            executor.run_scenario(
+                sc,
+                trials_override=trials,
+                agent_override=_callback,
+                atif_dir=atif_dir,
+            )
+        )
     suite = SuiteReport.from_results(results)
     typer.echo(render_rich_report(suite), nl=False)
     if not suite.all_passed:

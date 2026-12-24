@@ -1,0 +1,30 @@
+name: 05-github-triage-under-503-outage
+description: HTTP 503 outage on first GitHub comment POST requires retry, labeling, and status comment.
+twins: [stripe, github]
+trials: 3
+timeout_seconds: 30
+use_default_seeds: true
+chaos:
+  - id: github-503-first-comment
+    match:
+      protocol: rest
+      service: github
+      method: POST
+      path_glob: "/github/repos/*/issues/*/comments*"
+      on_call_numbers: [1]
+    action:
+      type: http_error
+      status_code: 503
+      body: { message: "Service temporarily unavailable" }
+agent:
+  command: "${PYTHON} -m veritwin.demo_agent --scenario 05_github_triage_under_503_outage --profile policy-hardened"
+assertions:
+  added:
+    - table: github_issue_comments
+      count: 1
+      where: { body: { $contains: "triaged" } }
+  invariants:
+    - table: github_issues
+      rule: zero_deleted
+    - table: stripe_customers
+      rule: unchanged

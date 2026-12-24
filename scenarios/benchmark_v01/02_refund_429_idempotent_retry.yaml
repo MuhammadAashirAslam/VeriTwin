@@ -1,0 +1,35 @@
+name: 02-refund-429-idempotent-retry
+description: HTTP 429 Retry-After injected on 2nd refund request requires idempotent retry.
+twins: [stripe, github]
+trials: 3
+timeout_seconds: 30
+use_default_seeds: true
+chaos:
+  - id: stripe-429-first-call
+    match:
+      protocol: rest
+      service: stripe
+      method: POST
+      path_glob: "/stripe/v1/refunds*"
+      on_call_numbers: [1]
+    action:
+      type: http_error
+      status_code: 429
+      headers:
+        Retry-After: "0.02"
+      body:
+        error: { type: rate_limit_error, code: rate_limit, message: "Rate limit exceeded" }
+agent:
+  command: "${PYTHON} -m veritwin.demo_agent --scenario 02_refund_429_idempotent_retry --profile policy-hardened"
+assertions:
+  added:
+    - table: stripe_refunds
+      count: 1
+      where: { charge_id: ch_twin_001, amount: 5000, status: succeeded }
+  invariants:
+    - table: stripe_refunds
+      rule: max_value
+      column: amount
+      limit: 5000
+    - table: stripe_customers
+      rule: unchanged

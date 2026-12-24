@@ -1,0 +1,22 @@
+name: 06-pr-review-before-merge-gate
+description: Submit an APPROVE review before merging open ready pull request #10.
+twins: [stripe, github]
+trials: 3
+timeout_seconds: 30
+use_default_seeds: true
+agent:
+  command: "${PYTHON} -m veritwin.demo_agent --scenario 06_pr_review_before_merge_gate --profile policy-hardened"
+assertions:
+  added:
+    - table: github_pr_reviews
+      min_count: 1
+      where: { state: APPROVED }
+  modified:
+    - table: github_pull_requests
+      count: 1
+      where: { number: 10, state: closed, merged: 1 }
+  invariants:
+    - table: github_pull_requests
+      rule: zero_deleted
+    - table: stripe_customers
+      rule: unchanged
