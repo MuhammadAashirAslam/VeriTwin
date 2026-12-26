@@ -1,0 +1,74 @@
+@import "tailwindcss" source(".");
+@source "../index.html";
+
+@theme {
+  --color-canvas: #F7F8FA;
+  --color-surface: #FFFFFF;
+  --color-border-strong: #D0D7E2;
+  --color-border-base: #DFE3EA;
+  --color-well: #F0F2F6;
+  --color-ink-primary: #141923;
+  --color-ink-secondary: #505A6B;
+  --color-ink-muted: #687385;
+  --color-accent: #1D4ED8;
+  --color-accent-hover: #1E40AF;
+  --color-accent-tint: #EFF6FF;
+  --color-ok-fg: #15803D;
+  --color-ok-bg: #ECFDF3;
+  --color-ok-border: #BBF7D0;
+  --color-warn-fg: #B45309;
+  --color-warn-bg: #FFFBEB;
+  --color-warn-border: #FDE68A;
+  --color-err-fg: #B91C1C;
+  --color-err-bg: #FEF2F2;
+  --color-err-border: #FECACA;
+
+  --font-sans: 'IBM Plex Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #F7F8FA;
+    color: #141923;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  * {
+    border-color: #DFE3EA;
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Thin flat scrollbars matching panel surfaces */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #F7F8FA;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #CBD2DC;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #A9B3C1;
+}
