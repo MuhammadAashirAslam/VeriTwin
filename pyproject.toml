@@ -68,6 +68,9 @@ Issues = "https://github.com/MuhammadAashirAslam/VeriTwin/issues"
 [tool.hatch.build.targets.wheel]
 packages = ["src/veritwin"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"scenarios/demo_refund_cap.yaml" = "veritwin/_bundled/demo_refund_cap.yaml"
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

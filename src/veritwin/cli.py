@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import webbrowser
 from pathlib import Path
 from typing import Annotated
 
@@ -52,10 +53,11 @@ _DEFAULT_STORE = Path(".veritwin/snapshots")
 
 
 def _build_demo_scenario_path() -> Path:
-    candidates = [
-        Path.cwd() / "scenarios" / "demo_refund_cap.yaml",
-        Path(__file__).resolve().parents[2] / "scenarios" / "demo_refund_cap.yaml",
-    ]
+    here = Path(__file__).resolve()
+    candidates = [Path.cwd() / "scenarios" / "demo_refund_cap.yaml"]
+    if len(here.parents) > 2:
+        candidates.append(here.parents[2] / "scenarios" / "demo_refund_cap.yaml")
+    candidates.append(here.parent / "_bundled" / "demo_refund_cap.yaml")
     for path in candidates:
         if path.is_file():
             return path
@@ -108,7 +110,8 @@ def up_cmd(
             f"MCP (2026)  : http://{host}:{port}/mcp\n"
             f"MCP (2025)  : http://{host}:{port}/mcp-legacy\n"
             f"Control API : http://{host}:{port}/_veritwin/snapshots\n"
-            f"Live WS     : ws://{host}:{port}/_veritwin/ws/events",
+            f"Live WS     : ws://{host}:{port}/_veritwin/ws/events\n"
+            f"Inspector UI: http://{host}:{port}/ui",
             title=f"VeriTwin v{__version__}",
         )
     )
@@ -370,9 +373,16 @@ def ui_cmd(
         Path,
         typer.Option("--store", help="Snapshot blob store directory."),
     ] = _DEFAULT_STORE,
+    open_browser: Annotated[
+        bool,
+        typer.Option("--open/--no-open", help="Open the Inspector UI in a web browser."),
+    ] = False,
 ) -> None:
     """Start VeriTwin with live inspector endpoints and print the local UI URL."""
-    typer.echo(f"Inspector UI URL: http://{host}:{port}/ui")
+    url = f"http://{host}:{port}/ui"
+    typer.echo(f"Inspector UI URL: {url}")
+    if open_browser:
+        webbrowser.open(url)
     up_cmd(
         host=host,
         port=port,

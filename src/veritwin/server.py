@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from veritwin import __version__
@@ -106,6 +106,8 @@ class ServerConfig:
     auto_snapshot_mutations: bool = False
     elicitation_mode: ElicitationMode = "auto"
     chaos_rules: tuple[ChaosRule, ...] = ()
+    ui_dist_dir: Path | None = None
+    scenarios_dir: Path | None = None
 
 
 class VeriTwinRuntime:
@@ -238,11 +240,51 @@ class VeriTwinRuntime:
         self.close()
 
 
+_UI_NOT_BUILT_DETAIL = "Web Inspector assets not built. Run pnpm --dir web build."
+
+
 def _parse_tables_param(tables: str | None) -> list[str] | None:
     if tables is None or not tables.strip():
         return None
     parsed = [part.strip() for part in tables.split(",") if part.strip()]
     return parsed if parsed else None
+
+
+def _discover_scenarios(scenarios_root: Path) -> list[dict[str, Any]]:
+    if not scenarios_root.is_dir():
+        return []
+    # Lazy import avoids circular dependency: runner.__init__ -> runner.executor -> server.
+    from veritwin.runner.scenario import load_scenarios
+
+    yaml_files = sorted(
+        p for p in scenarios_root.rglob("*") if p.is_file() and p.suffix in {".yaml", ".yml"}
+    )
+    items: list[dict[str, Any]] = []
+    for scenario_file in yaml_files:
+        try:
+            loaded = load_scenarios([scenario_file])
+        except Exception:
+            continue
+        for spec in loaded:
+            assertions = spec.assertions
+            assertion_count = (
+                len(assertions.added)
+                + len(assertions.modified)
+                + len(assertions.deleted)
+                + len(assertions.invariants)
+            )
+            items.append(
+                {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "twins": list(spec.twins),
+                    "trials": spec.trials,
+                    "chaos_count": len(spec.chaos),
+                    "assertion_count": assertion_count,
+                    "path": scenario_file.relative_to(scenarios_root).as_posix(),
+                }
+            )
+    return items
 
 
 def create_app(
@@ -468,6 +510,57 @@ def create_app(
     async def clear_events() -> dict[str, Any]:
         active_runtime.journal.clear()
         return {"cleared": True}
+
+    @app.get("/_veritwin/scenarios", tags=["control"])
+    async def list_scenarios() -> dict[str, Any]:
+        scenarios_root = (
+            active_runtime.config.scenarios_dir
+            if active_runtime.config.scenarios_dir is not None
+            else Path("scenarios")
+        )
+        return {"scenarios": _discover_scenarios(scenarios_root)}
+
+    ui_dist_root = (
+        active_runtime.config.ui_dist_dir
+        if active_runtime.config.ui_dist_dir is not None
+        else Path(__file__).resolve().parent / "ui_dist"
+    ).resolve()
+
+    def _serve_ui_index() -> Response:
+        index_path = ui_dist_root / "index.html"
+        if not index_path.is_file():
+            return JSONResponse(status_code=503, content={"detail": _UI_NOT_BUILT_DETAIL})
+        return FileResponse(index_path)
+
+    @app.get("/ui", include_in_schema=False)
+    @app.get("/ui/", include_in_schema=False)
+    async def ui_index() -> Response:
+        return _serve_ui_index()
+
+    @app.get("/ui/{asset_path:path}", include_in_schema=False)
+    async def ui_asset(asset_path: str) -> Response:
+        if "\x00" in asset_path:
+            raise HTTPException(status_code=404, detail="Not found.")
+        normalized = asset_path.replace("\\", "/")
+        parts = [part for part in normalized.split("/") if part]
+        if any(part == ".." for part in parts):
+            raise HTTPException(status_code=404, detail="Not found.")
+        if not parts:
+            return _serve_ui_index()
+        try:
+            candidate = (ui_dist_root / normalized.lstrip("/")).resolve()
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="Not found.") from exc
+        if not candidate.is_relative_to(ui_dist_root):
+            raise HTTPException(status_code=404, detail="Not found.")
+        index_path = ui_dist_root / "index.html"
+        if not index_path.is_file():
+            return JSONResponse(status_code=503, content={"detail": _UI_NOT_BUILT_DETAIL})
+        if candidate.is_file():
+            return FileResponse(candidate)
+        if parts[0] == "assets" or "." in parts[-1]:
+            raise HTTPException(status_code=404, detail="Not found.")
+        return FileResponse(index_path)
 
     @app.websocket("/_veritwin/ws/events")
     async def stream_events(websocket: WebSocket) -> None:
