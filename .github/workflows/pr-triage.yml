@@ -1,0 +1,132 @@
+name: PR Triage
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  pull-requests: write
+  contents: read
+
+concurrency:
+  group: pr-triage-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  triage:
+    name: Label and check PR title
+    runs-on: ubuntu-latest
+    steps:
+      - name: Auto-label changed paths and check Conventional Commit title
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const issue_number = pr.number;
+
+            // Fetch changed file paths strictly via REST API without touching fork code.
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner,
+              repo,
+              pull_number: issue_number,
+              per_page: 100,
+            });
+
+            const pathRules = [
+              { label: "twin:stripe", test: (p) => p.startsWith("src/veritwin/twins/stripe/") },
+              { label: "twin:github", test: (p) => p.startsWith("src/veritwin/twins/github/") },
+              { label: "core", test: (p) => p.startsWith("src/veritwin/core/") || p === "src/veritwin/server.py" || p === "src/veritwin/cli.py" },
+              { label: "runner", test: (p) => p.startsWith("src/veritwin/runner/") || p === "src/veritwin/demo_agent.py" },
+              { label: "ui", test: (p) => p.startsWith("web/") || p.startsWith("src/veritwin/ui_dist/") },
+              { label: "docs", test: (p) => p.endsWith(".md") || p.startsWith("docs/") || p.startsWith("skills/") },
+              { label: "ci", test: (p) => p.startsWith(".github/") },
+              { label: "scenarios", test: (p) => p.startsWith("scenarios/") || p.startsWith("benchmarks/") },
+            ];
+
+            const desiredLabels = new Set();
+            for (const file of files) {
+              const filename = file.filename;
+              for (const rule of pathRules) {
+                if (rule.test(filename)) {
+                  desiredLabels.add(rule.label);
+                }
+              }
+            }
+
+            const existingLabels = new Set((pr.labels || []).map((l) => l.name));
+            const labelsToAdd = [...desiredLabels].filter((name) => !existingLabels.has(name));
+
+            if (labelsToAdd.length > 0) {
+              await github.rest.issues.addLabels({
+                owner,
+                repo,
+                issue_number,
+                labels: labelsToAdd,
+              });
+              core.info(`Added labels: ${labelsToAdd.join(", ")}`);
+            } else {
+              core.info("No new path-based labels needed.");
+            }
+
+            const titlePattern = /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9_.-]+\))?!?: .+/;
+            const isConventional = titlePattern.test(pr.title || "");
+            const marker = "<!-- veritwin-pr-triage -->";
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existingComment = comments.find(
+              (c) => c.user && c.user.type === "Bot" && (c.body || "").includes(marker)
+            );
+
+            if (!isConventional) {
+              const body = [
+                marker,
+                "### PR Title Format Check",
+                "",
+                "Please update this PR title to follow [Conventional Commits](https://www.conventionalcommits.org/):",
+                "",
+                "```text",
+                "<type>(<optional-scope>): <short imperative summary>",
+                "```",
+                "",
+                "Allowed types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`.",
+                "",
+                "Examples: `feat(stripe): replay idempotent refund requests`, `docs(skill): clarify MCP stdio flags`.",
+              ].join("\n");
+
+              if (existingComment) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existingComment.id,
+                  body,
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number,
+                  body,
+                });
+              }
+              core.warning(`PR title does not follow Conventional Commits: ${pr.title}`);
+            } else if (existingComment) {
+              const body = [
+                marker,
+                "### PR Title Format Check",
+                "",
+                "PR title follows Conventional Commits. Thanks!",
+              ].join("\n");
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existingComment.id,
+                body,
+              });
+            }
