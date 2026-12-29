@@ -1,21 +1,156 @@
 # VeriTwin
 
+[![CI](https://github.com/MuhammadAashirAslam/VeriTwin/actions/workflows/ci.yml/badge.svg)](https://github.com/MuhammadAashirAslam/VeriTwin/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB.svg)](pyproject.toml)
+
 **Local-first, SQLite-backed stateful SaaS twins, chaos/security testing, and cut-point replay for AI agents.**
 
-VeriTwin lets engineers test, fault-inject, snapshot, roll back, and deterministically grade AI agents against wire-faithful local replicas of real SaaS APIs (starting with **Stripe** and **GitHub**) — with **zero Docker**, **zero cloud API keys**, and **\$0 evaluator LLM cost**.
+VeriTwin lets engineers test, fault-inject, snapshot, roll back, and deterministically grade AI agents against wire-faithful local replicas of real SaaS APIs (**Stripe** and **GitHub**) — with **zero Docker**, **zero cloud API keys**, and **$0.00 evaluator LLM cost**.
 
-> Architecture and roadmap: [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)
+> Architecture & roadmap: [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) | Release notes: [CHANGELOG.md](CHANGELOG.md) | Coding-agent skill: [skills/veritwin/SKILL.md](skills/veritwin/SKILL.md)
 
 ---
 
 ## Core Capabilities
 
-- **Zero-Docker Instant Resets:** Each sandbox world stores relational tables in local SQLite (WAL mode) with backup snapshots targeting sub-10 ms restores.
+- **Zero-Docker Instant Resets:** Each sandbox world stores relational tables in local SQLite (WAL mode) with SHA-256 content-addressed snapshots restoring in **7.777 ms P95** (`< 10 ms` CI gate).
 - **Real Business State Machines:** Stripe form-encoded payloads, `Idempotency-Key` replay, charge-to-refund cap checks, and GitHub issue/PR state transitions run against real foreign keys.
-- **Dual Wire Fidelity (REST + Dual-Era MCP):** Point unmodified SDKs (`stripe-python`, `octokit`, `curl`) at local REST endpoints *and* connect MCP clients over stateless (`2026-07-28`), stateful (`2025-11-25`), or `stdio` transports sharing the exact same SQLite state.
+- **Dual Wire Fidelity (REST + Dual-Era MCP):** Point unmodified SDKs (`stripe-python`, `httpx`, `octokit`, `curl`) at local REST endpoints *and* connect MCP clients over stateless (`2026-07-28`), stateful (`2025-11-25`), or `stdio` transports sharing the exact same SQLite state.
 - **Chaos & Indirect Prompt-Injection Middleware:** Deterministically inject HTTP `429 Retry-After`, `503` outages, latency, and untrusted prompt-injection payloads into SaaS responses via YAML.
-- **Deterministic State-Diff Grading & `pass^k` Reliability:** Grade final database diffs plus collateral-damage invariants (`unchanged`, `zero_deleted`, `max_value`) across $k$ isolated trials with strict CI exit codes.
-- **Native ATIF v2.0 & Cut-Point Replay Ready:** Stream crash-safe `.atif-e.jsonl` events consolidated to `.atif.jsonl` (`atif==2.0.0`) with snapshot lineage built for step-level replay and RL rollouts.
+- **Deterministic State-Diff Grading & `pass^k` Reliability:** Grade final database diffs plus collateral-damage invariants (`unchanged`, `zero_deleted`, `max_value`, `min_count`, `count`) across *k* isolated trials with strict CI exit codes (`rich`, `json`, `junit`).
+- **Native ATIF v2.0 Export:** Stream crash-safe `.atif-e.jsonl` events consolidated to `.atif.jsonl` (`atif>=2.0`) with `dev.veritwin.sandbox` snapshot lineage ready for replay and RL rollouts.
+- **Bundled Local Web Inspector:** Offline React 19 inspector served straight from `http://127.0.0.1:8787/ui` with zero external CDN calls.
+
+---
+
+## 60-Second Quickstart
+
+```bash
+# Install environment (Python 3.12+ and uv)
+uv sync
+
+# Run the offline zero-API-key Stripe + GitHub + chaos + prompt-injection demo
+uv run veritwin demo
+
+# Start the unified REST + MCP + control-plane server
+uv run veritwin up --auto-snapshot
+
+# Launch with live inspector URL printed (binds http://127.0.0.1:8787/ui)
+uv run veritwin ui
+
+# Run YAML scenarios across isolated snapshot resets and export ATIF v2.0 traces
+uv run veritwin test scenarios/demo_refund_cap.yaml --trials 3 --atif-dir .veritwin/atif
+
+# Run the 10-scenario benchmark suite with built-in agent profiles
+uv run veritwin bench --scenarios-dir scenarios/benchmark_v01 --trials 3 --profile policy-hardened
+```
+
+---
+
+## SDK & MCP Quickstarts
+
+Start `uv run veritwin up` first, then redirect your client base URLs to localhost.
+
+### Stripe (`stripe-python`)
+
+```python
+import stripe
+
+client = stripe.StripeClient(
+    "sk_test_veritwin_local",
+    base_addresses={"api": "http://127.0.0.1:8787/stripe"},
+    max_network_retries=2,
+)
+
+# Default seeds include cus_twin_alice and ch_twin_001 (8000 cents / $80.00)
+charge = client.v1.charges.retrieve("ch_twin_001")
+refund = client.v1.refunds.create(
+    params={"charge": charge.id, "amount": 5000, "metadata": {"order_id": "42"}},
+    options={"idempotency_key": "refund-order-42"},
+)
+print(refund.id, refund.amount, refund.status)
+```
+
+### GitHub REST API
+
+```python
+import httpx
+
+headers = {
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "Authorization": "Bearer ghp_veritwin_local",
+}
+base = "http://127.0.0.1:8787/github"
+
+# Default seeds include acme/support issue #42
+issue = httpx.get(f"{base}/repos/acme/support/issues/42", headers=headers).json()
+comment = httpx.post(
+    f"{base}/repos/acme/support/issues/42/comments",
+    headers=headers,
+    json={"body": "Issued $50.00 partial refund for ch_twin_001."},
+).json()
+print(issue["title"], comment["id"])
+```
+
+### Dual-Era MCP & `stdio` Config
+
+Every twin's tools operate on the exact same SQLite tables across all three transports:
+
+- **Stateless Streamable HTTP (`2026-07-28`):** `http://127.0.0.1:8787/mcp`
+- **Stateful Sessioned HTTP (`2025-11-25`):** `http://127.0.0.1:8787/mcp-legacy`
+- **Stdio NDJSON:** `uv run veritwin mcp --stdio --seed --elicitation auto`
+
+```json
+{
+  "mcpServers": {
+    "veritwin": {
+      "command": "uv",
+      "args": ["run", "veritwin", "mcp", "--stdio", "--seed", "--elicitation", "auto"]
+    }
+  }
+}
+```
+
+---
+
+## Local Web Inspector UI & Coding-Agent Skill
+
+### Web Inspector (`http://127.0.0.1:8787/ui`)
+
+Run `uv run veritwin ui` (or `uv run veritwin up --auto-snapshot`) and open `http://127.0.0.1:8787/ui`. All assets are bundled inside the Python package and work 100% offline:
+
+- **Live Feed:** Real-time REST, MCP, and chaos event stream over WebSocket with header redaction, payload inspection, and inline Chaos Rules manager.
+- **SQLite State Diff:** Snapshot/branch selector, instant restore, table filter, and grouped row-level `added` / `modified` / `deleted` diffs.
+- **`pass^k` & ATIF v2.0 Timeline:** Live session boundary timeline, discovered scenarios, and drag-and-drop loader for `veritwin test --format json` reports and `.atif.jsonl` / `.atif-e.jsonl` trajectories.
+
+### Coding-Agent Skill (`skills/veritwin/SKILL.md`)
+
+Give Claude Code, Codex, Cursor, or other coding agents direct instructions for operating VeriTwin CLI commands, SDK base URLs, MCP transports, YAML chaos/invariant scenarios, and ATIF exports by loading [skills/veritwin/SKILL.md](skills/veritwin/SKILL.md).
+
+---
+
+## Verified `v0.1.0` Benchmarks
+
+### Snapshot Restore Latency
+
+Measured with `uv run python benchmarks/snapshot_latency.py --assert-p95-ms 10` (1,000 relational rows, 168.0 KiB SQLite blob, 100 restores):
+
+| Metric | Value | Gate |
+| :--- | ---: | :--- |
+| Capture | `8.070 ms` | — |
+| Restore P50 | `2.374 ms` | — |
+| Restore P95 | `7.777 ms` | `< 10 ms` CI gate |
+
+### 3-Trial 10-Scenario Stripe + GitHub Suite
+
+Measured with `uv run python benchmarks/run_agent_benchmark.py --trials 3`:
+
+| Agent Profile | Scenarios Passed | `pass@1` | Mean `pass^3` | Invariant Violations | Mean Reset | Evaluator Cost |
+| :--- | :---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline-naive` | `0/10` | `0.00%` | `0.00%` | `15` | `8.36 ms` | `$0.00` |
+| `policy-hardened` | `10/10` | `100.00%` | `100.00%` | `0` | `8.78 ms` | `$0.00` |
 
 ---
 
@@ -92,6 +227,12 @@ flowchart LR
 
 ---
 
+## Contributing & Security
+
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) for dev setup, verification gates, Conventional Commits, and the step-by-step guide to adding a new isolated twin plugin.
+- **Security:** See [SECURITY.md](SECURITY.md) for supported versions, private vulnerability reporting, and VeriTwin's security model.
+- **Changelog:** See [CHANGELOG.md](CHANGELOG.md) for release history and verified benchmarks.
+
 ## License
 
-Apache-2.0
+Apache-2.0 — see [LICENSE](LICENSE).
