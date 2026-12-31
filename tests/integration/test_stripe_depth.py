@@ -18,6 +18,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from veritwin.core.snapshot import configure_sqlite_connection
+from veritwin.server import ServerConfig, create_app
 from veritwin.twins._conformance.suite import assert_twin_conforms
 from veritwin.twins.stripe import StripeTwin
 from veritwin.twins.stripe.models import merge_stripe_metadata
@@ -527,3 +528,109 @@ async def test_stripe_new_mcp_tools_visible_via_rest() -> None:
             assert cs_resp.json()["amount_total"] == 9800
     finally:
         conn.close()
+
+
+async def test_stripe_openapi_mutation_routes_and_trailing_slash_json(tmp_path: Path) -> None:
+    app = create_app(
+        config=ServerConfig(
+            db_path=tmp_path / "routes.db",
+            store_dir=tmp_path / "snapshots",
+            twins=("stripe",),
+            use_default_seeds=True,
+        )
+    )
+    headers = {"Authorization": "Bearer sk_test_routes_001"}
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # Product delete rejects products referenced by prices, succeeds otherwise.
+        in_use_del = await client.delete("/stripe/v1/products/prod_twin_pro", headers=headers)
+        assert in_use_del.status_code == 400
+        assert in_use_del.json()["error"]["type"] == "invalid_request_error"
+
+        prod = await client.post(
+            "/stripe/v1/products",
+            data={"name": "Deletable"},
+            headers=headers,
+        )
+        assert prod.status_code == 200
+        prod_id = prod.json()["id"]
+        deleted = await client.delete(f"/stripe/v1/products/{prod_id}", headers=headers)
+        assert deleted.status_code == 200
+        assert deleted.json() == {"id": prod_id, "object": "product", "deleted": True}
+        missing_del = await client.delete(f"/stripe/v1/products/{prod_id}", headers=headers)
+        assert missing_del.status_code == 404
+
+        # Price, PaymentMethod, Refund, and Checkout Session POST update routes.
+        price_upd = await client.post(
+            "/stripe/v1/prices/price_pro_monthly",
+            data={"active": "false", "metadata[tier]": "legacy"},
+            headers=headers,
+        )
+        assert price_upd.status_code == 200
+        assert price_upd.json()["active"] is False
+        assert price_upd.json()["metadata"] == {"plan": "pro", "tier": "legacy"}
+
+        pm_upd = await client.post(
+            "/stripe/v1/payment_methods/pm_twin_alice_visa",
+            data={"card[exp_month]": "9", "card[exp_year]": "2033", "metadata[src]": "updated"},
+            headers=headers,
+        )
+        assert pm_upd.status_code == 200
+        assert pm_upd.json()["card"]["exp_month"] == 9
+        assert pm_upd.json()["card"]["exp_year"] == 2033
+        assert pm_upd.json()["metadata"] == {"label": "primary", "src": "updated"}
+
+        ref = await client.post(
+            "/stripe/v1/refunds",
+            data={"charge": "ch_twin_001", "amount": "500"},
+            headers=headers,
+        )
+        assert ref.status_code == 200
+        ref_id = ref.json()["id"]
+        ref_upd = await client.post(
+            f"/stripe/v1/refunds/{ref_id}",
+            data={"metadata[note]": "goodwill"},
+            headers=headers,
+        )
+        assert ref_upd.status_code == 200
+        assert ref_upd.json()["metadata"] == {"note": "goodwill"}
+
+        cs = await client.post(
+            "/stripe/v1/checkout/sessions",
+            data={"mode": "payment", "success_url": "https://example.com/ok"},
+            headers=headers,
+        )
+        assert cs.status_code == 200
+        cs_id = cs.json()["id"]
+        cs_upd = await client.post(
+            f"/stripe/v1/checkout/sessions/{cs_id}",
+            data={"metadata[cart]": "abc"},
+            headers=headers,
+        )
+        assert cs_upd.status_code == 200
+        assert cs_upd.json()["metadata"] == {"cart": "abc"}
+
+        # Trailing-slash /stripe/v1/ paths return JSON 401/404 instead of 307 redirects.
+        unauth_slash = await client.get("/stripe/v1/charges/", follow_redirects=False)
+        assert unauth_slash.status_code == 401
+        assert unauth_slash.headers["content-type"].startswith("application/json")
+
+        authed_slash = await client.get(
+            "/stripe/v1/charges/ch_twin_001/",
+            headers=headers,
+            follow_redirects=False,
+        )
+        assert authed_slash.status_code == 404
+        assert authed_slash.headers["content-type"].startswith("application/json")
+        assert authed_slash.json()["error"]["type"] == "invalid_request_error"
+
+        # Host-header subdomain routing also catches trailing slashes.
+        host_slash = await client.get(
+            "/v1/products/",
+            headers={**headers, "Host": "stripe.localhost"},
+            follow_redirects=False,
+        )
+        assert host_slash.status_code == 404
+        assert host_slash.headers["content-type"].startswith("application/json")

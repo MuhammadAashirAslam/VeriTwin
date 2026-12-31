@@ -1154,6 +1154,125 @@ def _update_product_record(
     return product_obj
 
 
+def _delete_product_record(conn: sqlite3.Connection, product_id: str) -> dict[str, Any]:
+    row = _require_product(conn, product_id, param="id")
+    price_count = conn.execute(
+        "SELECT COUNT(*) FROM stripe_prices WHERE product_id = ?",
+        (product_id,),
+    ).fetchone()[0]
+    if int(price_count) > 0:
+        raise StripeAPIError(
+            400,
+            "invalid_request_error",
+            "This product cannot be deleted because it has one or more user-created prices.",
+        )
+    conn.execute("DELETE FROM stripe_products WHERE id = ?", (product_id,))
+    result = {"id": row["id"], "object": "product", "deleted": True}
+    _record_event(conn, "product.deleted", result)
+    return result
+
+
+def _update_price_record(
+    conn: sqlite3.Connection,
+    price_id: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    row = _require_price(conn, price_id, param="id")
+    active = (
+        int(coerce_bool(params["active"], "active")) if "active" in params else int(row["active"])
+    )
+    if "metadata" in params:
+        metadata_json = _apply_metadata_patch(row["metadata_json"], params["metadata"])
+    else:
+        metadata_json = row["metadata_json"]
+    conn.execute(
+        "UPDATE stripe_prices SET active = ?, metadata_json = ? WHERE id = ?",
+        (active, metadata_json, price_id),
+    )
+    updated = conn.execute("SELECT * FROM stripe_prices WHERE id = ?", (price_id,)).fetchone()
+    price_obj = serialize_price(updated)
+    _record_event(conn, "price.updated", price_obj)
+    return price_obj
+
+
+def _update_payment_method_record(
+    conn: sqlite3.Connection,
+    pm_id: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    row = _require_payment_method(conn, pm_id, param="payment_method")
+    exp_month = int(row["card_exp_month"])
+    exp_year = int(row["card_exp_year"])
+    card_raw = params.get("card")
+    if isinstance(card_raw, dict):
+        if card_raw.get("exp_month") is not None:
+            exp_month = coerce_int(card_raw["exp_month"], "card[exp_month]")
+        if card_raw.get("exp_year") is not None:
+            exp_year = coerce_int(card_raw["exp_year"], "card[exp_year]")
+    if "metadata" in params:
+        metadata_json = _apply_metadata_patch(row["metadata_json"], params["metadata"])
+    else:
+        metadata_json = row["metadata_json"]
+    conn.execute(
+        "UPDATE stripe_payment_methods "
+        "SET card_exp_month = ?, card_exp_year = ?, metadata_json = ? WHERE id = ?",
+        (exp_month, exp_year, metadata_json, pm_id),
+    )
+    updated = conn.execute("SELECT * FROM stripe_payment_methods WHERE id = ?", (pm_id,)).fetchone()
+    pm_obj = serialize_payment_method(updated)
+    _record_event(conn, "payment_method.updated", pm_obj)
+    return pm_obj
+
+
+def _update_refund_record(
+    conn: sqlite3.Connection,
+    refund_id: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM stripe_refunds WHERE id = ?", (refund_id,)).fetchone()
+    if row is None:
+        raise StripeAPIError(
+            404,
+            "invalid_request_error",
+            f"No such refund: '{refund_id}'",
+            code="resource_missing",
+            param="id",
+        )
+    if "metadata" in params:
+        metadata_json = _apply_metadata_patch(row["metadata_json"], params["metadata"])
+    else:
+        metadata_json = row["metadata_json"]
+    conn.execute(
+        "UPDATE stripe_refunds SET metadata_json = ? WHERE id = ?",
+        (metadata_json, refund_id),
+    )
+    updated = conn.execute("SELECT * FROM stripe_refunds WHERE id = ?", (refund_id,)).fetchone()
+    refund_obj = serialize_refund(updated)
+    _record_event(conn, "refund.updated", refund_obj)
+    return refund_obj
+
+
+def _update_checkout_session_record(
+    conn: sqlite3.Connection,
+    session_id: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    row = _require_checkout_session(conn, session_id, param="id")
+    if "metadata" in params:
+        metadata_json = _apply_metadata_patch(row["metadata_json"], params["metadata"])
+    else:
+        metadata_json = row["metadata_json"]
+    conn.execute(
+        "UPDATE stripe_checkout_sessions SET metadata_json = ? WHERE id = ?",
+        (metadata_json, session_id),
+    )
+    updated = conn.execute(
+        "SELECT * FROM stripe_checkout_sessions WHERE id = ?",
+        (session_id,),
+    ).fetchone()
+    return serialize_checkout_session(updated)
+
+
 def _create_price_record(conn: sqlite3.Connection, params: dict[str, Any]) -> dict[str, Any]:
     raw_currency = params.get("currency")
     if not raw_currency or not str(raw_currency).strip():
@@ -2277,6 +2396,13 @@ class StripeTwin(BaseTwin):
 
             return await _execute_read(request, _handle)
 
+        @router.post("/v1/refunds/{refund_id}")
+        async def update_refund(refund_id: str, request: Request) -> JSONResponse:
+            return await _execute_write(
+                request,
+                lambda conn, params: _update_refund_record(conn, refund_id, params),
+            )
+
         @router.post("/v1/subscriptions")
         async def create_subscription(request: Request) -> JSONResponse:
             return await _execute_write(request, _create_subscription_record)
@@ -2459,6 +2585,13 @@ class StripeTwin(BaseTwin):
                 lambda conn, params: _update_product_record(conn, product_id, params),
             )
 
+        @router.delete("/v1/products/{product_id}")
+        async def delete_product(product_id: str, request: Request) -> JSONResponse:
+            return await _execute_write(
+                request,
+                lambda conn, _params: _delete_product_record(conn, product_id),
+            )
+
         @router.post("/v1/prices")
         async def create_price(request: Request) -> JSONResponse:
             return await _execute_write(request, _create_price_record)
@@ -2512,6 +2645,13 @@ class StripeTwin(BaseTwin):
                 lambda conn: serialize_price(_require_price(conn, price_id, param="id")),
             )
 
+        @router.post("/v1/prices/{price_id}")
+        async def update_price(price_id: str, request: Request) -> JSONResponse:
+            return await _execute_write(
+                request,
+                lambda conn, params: _update_price_record(conn, price_id, params),
+            )
+
         @router.post("/v1/payment_methods")
         async def create_payment_method(request: Request) -> JSONResponse:
             return await _execute_write(request, _create_payment_method_record)
@@ -2562,6 +2702,13 @@ class StripeTwin(BaseTwin):
                 lambda conn: serialize_payment_method(
                     _require_payment_method(conn, pm_id, param="payment_method")
                 ),
+            )
+
+        @router.post("/v1/payment_methods/{pm_id}")
+        async def update_payment_method(pm_id: str, request: Request) -> JSONResponse:
+            return await _execute_write(
+                request,
+                lambda conn, params: _update_payment_method_record(conn, pm_id, params),
             )
 
         @router.post("/v1/payment_methods/{pm_id}/attach")
@@ -2632,6 +2779,13 @@ class StripeTwin(BaseTwin):
                 lambda conn: serialize_checkout_session(
                     _require_checkout_session(conn, session_id, param="id")
                 ),
+            )
+
+        @router.post("/v1/checkout/sessions/{session_id}")
+        async def update_checkout_session(session_id: str, request: Request) -> JSONResponse:
+            return await _execute_write(
+                request,
+                lambda conn, params: _update_checkout_session_record(conn, session_id, params),
             )
 
         @router.post("/v1/checkout/sessions/{session_id}/expire")
