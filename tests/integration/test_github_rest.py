@@ -281,10 +281,11 @@ async def test_github_pr_state_machine_reviews_and_pagination(
     )
     assert bad_review.status_code == 422
 
+    reviewer_auth = {"Authorization": "Bearer actor:reviewer"}
     req_changes = await client.post(
         f"/github/repos/acme/support/pulls/{pr_num}/reviews",
         json={"event": "REQUEST_CHANGES", "body": "Add cap test."},
-        headers=auth,
+        headers=reviewer_auth,
     )
     assert req_changes.status_code == 200
     assert req_changes.json()["state"] == "CHANGES_REQUESTED"
@@ -299,7 +300,6 @@ async def test_github_pr_state_machine_reviews_and_pagination(
     assert self_approve.json()["message"] == "Unprocessable Entity"
     assert self_approve.json()["status"] == "422"
 
-    reviewer_auth = {"Authorization": "Bearer actor:reviewer"}
     approved = await client.post(
         f"/github/repos/acme/support/pulls/{pr_num}/reviews",
         json={"event": "APPROVE", "body": "LGTM"},
@@ -518,3 +518,55 @@ def test_github_legacy_db_migrates_issue_columns() -> None:
         assert "state_reason" in cols
     finally:
         conn.close()
+
+
+async def test_github_pr_review_self_and_body_rules(github_env: GitHubClientEnv) -> None:
+    client = github_env.client
+    author_auth = {"Authorization": "Bearer actor:contributor"}
+    reviewer_auth = {"Authorization": "Bearer actor:reviewer"}
+
+    pr = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "Review rule test PR", "head": "feat/review-rules", "base": "main"},
+        headers=author_auth,
+    )
+    assert pr.status_code == 201
+    pr_num = pr.json()["number"]
+
+    # Author cannot request changes on their own PR.
+    self_changes = await client.post(
+        f"/github/repos/acme/support/pulls/{pr_num}/reviews",
+        json={"event": "REQUEST_CHANGES", "body": "Needs work"},
+        headers=author_auth,
+    )
+    assert self_changes.status_code == 422
+    assert self_changes.json()["errors"] == ["Can not request changes on your own pull request"]
+
+    # Author CAN comment on their own PR with a non-empty body.
+    self_comment = await client.post(
+        f"/github/repos/acme/support/pulls/{pr_num}/reviews",
+        json={"event": "COMMENT", "body": "Self note on tradeoff."},
+        headers=author_auth,
+    )
+    assert self_comment.status_code == 200
+    assert self_comment.json()["state"] == "COMMENTED"
+
+    # Blank or missing body is rejected for REQUEST_CHANGES and COMMENT.
+    for event in ("REQUEST_CHANGES", "COMMENT"):
+        for payload in ({"event": event}, {"event": event, "body": "   "}):
+            blank = await client.post(
+                f"/github/repos/acme/support/pulls/{pr_num}/reviews",
+                json=payload,
+                headers=reviewer_auth,
+            )
+            assert blank.status_code == 422, f"{event} {payload} -> {blank.status_code}"
+            assert blank.json()["errors"] == ["Body cannot be blank"]
+
+    # Blank body remains allowed for APPROVE.
+    blank_approve = await client.post(
+        f"/github/repos/acme/support/pulls/{pr_num}/reviews",
+        json={"event": "APPROVE", "body": "   "},
+        headers=reviewer_auth,
+    )
+    assert blank_approve.status_code == 200
+    assert blank_approve.json()["state"] == "APPROVED"

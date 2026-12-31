@@ -868,7 +868,14 @@ def _create_pr_review_record(
     actor: str,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    raw_event = str(payload.get("event", "COMMENT")).strip().upper()
+    raw_event_val = payload.get("event", "COMMENT")
+    if not isinstance(raw_event_val, str):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "PullRequestReview", "field": "event", "code": "invalid"}],
+        )
+    raw_event = raw_event_val.strip().upper()
     review_state = _REVIEW_EVENT_MAP.get(raw_event)
     if review_state is None:
         raise GitHubAPIError(
@@ -877,16 +884,45 @@ def _create_pr_review_record(
             errors=[{"resource": "PullRequestReview", "field": "event", "code": "invalid"}],
         )
 
+    raw_body = payload.get("body")
+    if raw_body is not None and not isinstance(raw_body, str):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "PullRequestReview", "field": "body", "code": "invalid"}],
+        )
+    body = raw_body if raw_body is not None else ""
+
     repo_id = int(repo_row["id"])
     pr_row = _require_pr(conn, repo_id, pull_number)
-    if review_state == "APPROVED" and actor.lower() == str(pr_row["author"]).lower():
+    is_self = actor.lower() == str(pr_row["author"]).lower()
+    if review_state == "APPROVED" and is_self:
         raise GitHubAPIError(
             422,
             "Unprocessable Entity",
             errors=["Can not approve your own pull request"],
         )
+    if review_state == "CHANGES_REQUESTED" and is_self:
+        raise GitHubAPIError(
+            422,
+            "Unprocessable Entity",
+            errors=["Can not request changes on your own pull request"],
+        )
+
+    raw_comments = payload.get("comments")
+    has_inline_comments = isinstance(raw_comments, list) and len(raw_comments) > 0
+    if (
+        review_state in {"CHANGES_REQUESTED", "COMMENTED"}
+        and not body.strip()
+        and not has_inline_comments
+    ):
+        raise GitHubAPIError(
+            422,
+            "Unprocessable Entity",
+            errors=["Body cannot be blank"],
+        )
+
     now = utc_now_iso()
-    body = str(payload.get("body", ""))
     cursor = conn.execute(
         "INSERT INTO github_pr_reviews (pr_id, author, state, body, submitted_at) "
         "VALUES (?, ?, ?, ?, ?)",
