@@ -147,6 +147,63 @@ DEFAULT_STRIPE_SEED: dict[str, Any] = {
             "created": 1764001005,
         }
     ],
+    "products": [
+        {
+            "id": "prod_twin_pro",
+            "name": "Pro Plan",
+            "description": "Monthly Pro workspace subscription",
+            "active": True,
+            "metadata": {"tier": "pro"},
+            "created": 1764000010,
+        },
+        {
+            "id": "prod_twin_enterprise",
+            "name": "Enterprise Plan",
+            "description": "Monthly Enterprise seats subscription",
+            "active": True,
+            "metadata": {"tier": "enterprise"},
+            "created": 1764000020,
+        },
+    ],
+    "prices": [
+        {
+            "id": "price_pro_monthly",
+            "product": "prod_twin_pro",
+            "currency": "usd",
+            "unit_amount": 4900,
+            "type": "recurring",
+            "recurring_interval": "month",
+            "active": True,
+            "metadata": {"plan": "pro"},
+            "created": 1764000030,
+        },
+        {
+            "id": "price_enterprise_monthly",
+            "product": "prod_twin_enterprise",
+            "currency": "usd",
+            "unit_amount": 5000,
+            "type": "recurring",
+            "recurring_interval": "month",
+            "active": True,
+            "metadata": {"plan": "enterprise"},
+            "created": 1764000040,
+        },
+    ],
+    "payment_methods": [
+        {
+            "id": "pm_twin_alice_visa",
+            "customer": "cus_twin_alice",
+            "type": "card",
+            "card": {
+                "brand": "visa",
+                "last4": "4242",
+                "exp_month": 12,
+                "exp_year": 2030,
+            },
+            "metadata": {"label": "primary"},
+            "created": 1764000150,
+        }
+    ],
 }
 
 _SEED_REGISTRY: dict[str, dict[str, Any]] = {

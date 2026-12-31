@@ -107,3 +107,62 @@ CREATE TABLE IF NOT EXISTS stripe_idempotency_keys (
     response_json TEXT NOT NULL,
     created INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS stripe_products (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stripe_prices (
+    id TEXT PRIMARY KEY,
+    product_id TEXT NOT NULL REFERENCES stripe_products (id),
+    currency TEXT NOT NULL,
+    unit_amount INTEGER NOT NULL,
+    type TEXT NOT NULL DEFAULT 'one_time',
+    recurring_interval TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_stripe_prices_product
+    ON stripe_prices (product_id);
+
+CREATE TABLE IF NOT EXISTS stripe_payment_methods (
+    id TEXT PRIMARY KEY,
+    customer_id TEXT REFERENCES stripe_customers (id),
+    type TEXT NOT NULL DEFAULT 'card',
+    card_brand TEXT NOT NULL DEFAULT 'visa',
+    card_last4 TEXT NOT NULL DEFAULT '4242',
+    card_exp_month INTEGER NOT NULL DEFAULT 12,
+    card_exp_year INTEGER NOT NULL DEFAULT 2030,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_stripe_payment_methods_customer
+    ON stripe_payment_methods (customer_id);
+
+CREATE TABLE IF NOT EXISTS stripe_checkout_sessions (
+    id TEXT PRIMARY KEY,
+    customer_id TEXT REFERENCES stripe_customers (id),
+    payment_intent_id TEXT REFERENCES stripe_payment_intents (id),
+    mode TEXT NOT NULL DEFAULT 'payment',
+    status TEXT NOT NULL DEFAULT 'open',
+    payment_status TEXT NOT NULL DEFAULT 'unpaid',
+    currency TEXT NOT NULL DEFAULT 'usd',
+    amount_total INTEGER NOT NULL DEFAULT 0,
+    success_url TEXT NOT NULL,
+    cancel_url TEXT,
+    url TEXT NOT NULL,
+    line_items_json TEXT NOT NULL DEFAULT '[]',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_stripe_checkout_sessions_customer
+    ON stripe_checkout_sessions (customer_id);

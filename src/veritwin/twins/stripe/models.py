@@ -25,6 +25,7 @@ class StripeAPIError(Exception):
         *,
         code: str | None = None,
         param: str | None = None,
+        decline_code: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -32,6 +33,7 @@ class StripeAPIError(Exception):
         self.message = message
         self.code = code
         self.param = param
+        self.decline_code = decline_code
 
     def to_envelope(self) -> dict[str, Any]:
         """Serialize this error into a Stripe API error response payload."""
@@ -43,7 +45,21 @@ class StripeAPIError(Exception):
             error_body["code"] = self.code
         if self.param is not None:
             error_body["param"] = self.param
+        if self.decline_code is not None:
+            error_body["decline_code"] = self.decline_code
         return {"error": error_body}
+
+
+def merge_stripe_metadata(existing: dict[str, str], patch: dict[str, Any]) -> dict[str, str]:
+    """Merge Stripe metadata updates, deleting keys mapped to empty string or None."""
+    merged: dict[str, str] = {str(k): str(v) for k, v in existing.items()}
+    for key, value in patch.items():
+        str_key = str(key)
+        if value is None or value == "":
+            merged.pop(str_key, None)
+        else:
+            merged[str_key] = str(value)
+    return merged
 
 
 def generate_stripe_id(prefix: str) -> str:
@@ -310,15 +326,105 @@ def serialize_event(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def serialize_product(row: sqlite3.Row) -> dict[str, Any]:
+    """Convert a stripe_products row to Stripe's Product JSON object."""
+    return {
+        "id": row["id"],
+        "object": "product",
+        "active": bool(row["active"]),
+        "created": int(row["created"]),
+        "description": row["description"],
+        "livemode": False,
+        "metadata": _decode_json(row["metadata_json"], {}),
+        "name": row["name"],
+    }
+
+
+def serialize_price(row: sqlite3.Row) -> dict[str, Any]:
+    """Convert a stripe_prices row to Stripe's Price JSON object."""
+    price_type = str(row["type"])
+    interval = row["recurring_interval"]
+    recurring: dict[str, Any] | None = None
+    if price_type == "recurring" and interval:
+        recurring = {"interval": str(interval), "interval_count": 1}
+    return {
+        "id": row["id"],
+        "object": "price",
+        "active": bool(row["active"]),
+        "created": int(row["created"]),
+        "currency": row["currency"],
+        "livemode": False,
+        "metadata": _decode_json(row["metadata_json"], {}),
+        "product": row["product_id"],
+        "recurring": recurring,
+        "type": price_type,
+        "unit_amount": int(row["unit_amount"]),
+    }
+
+
+def serialize_payment_method(row: sqlite3.Row) -> dict[str, Any]:
+    """Convert a stripe_payment_methods row to Stripe's PaymentMethod JSON object."""
+    return {
+        "id": row["id"],
+        "object": "payment_method",
+        "card": {
+            "brand": row["card_brand"],
+            "exp_month": int(row["card_exp_month"]),
+            "exp_year": int(row["card_exp_year"]),
+            "last4": row["card_last4"],
+        },
+        "created": int(row["created"]),
+        "customer": row["customer_id"],
+        "livemode": False,
+        "metadata": _decode_json(row["metadata_json"], {}),
+        "type": row["type"],
+    }
+
+
+def serialize_checkout_session(row: sqlite3.Row) -> dict[str, Any]:
+    """Convert a stripe_checkout_sessions row to Stripe's Checkout Session JSON object."""
+    amount_total = int(row["amount_total"])
+    line_items = _decode_json(row["line_items_json"], [])
+    return {
+        "id": row["id"],
+        "object": "checkout.session",
+        "amount_subtotal": amount_total,
+        "amount_total": amount_total,
+        "cancel_url": row["cancel_url"],
+        "created": int(row["created"]),
+        "currency": row["currency"],
+        "customer": row["customer_id"],
+        "line_items": {
+            "object": "list",
+            "data": line_items,
+            "has_more": False,
+            "url": f"/v1/checkout/sessions/{row['id']}/line_items",
+        },
+        "livemode": False,
+        "metadata": _decode_json(row["metadata_json"], {}),
+        "mode": row["mode"],
+        "payment_intent": row["payment_intent_id"],
+        "payment_status": row["payment_status"],
+        "status": row["status"],
+        "success_url": row["success_url"],
+        "url": row["url"],
+    }
+
+
 __all__ = [
     "STRIPE_API_VERSION",
     "StripeAPIError",
     "generate_stripe_id",
+    "merge_stripe_metadata",
     "paginate_rows",
     "serialize_charge",
+    "serialize_checkout_session",
     "serialize_customer",
     "serialize_event",
     "serialize_payment_intent",
+    "serialize_payment_method",
+    "serialize_price",
+    "serialize_product",
     "serialize_refund",
     "serialize_subscription",
     "stripe_list_envelope",

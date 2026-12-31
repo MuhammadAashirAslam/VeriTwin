@@ -21,7 +21,7 @@ def test_stripe_twin_passes_conformance_suite() -> None:
     assert report.twin_name == "stripe"
     assert "plugin_isolation" in report.checks_passed
     assert "seed_integrity" in report.checks_passed
-    assert report.tool_count == 9
+    assert report.tool_count == 13
     assert report.route_count >= 15
 
 
