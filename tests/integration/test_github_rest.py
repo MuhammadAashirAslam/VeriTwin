@@ -102,15 +102,22 @@ async def test_github_issues_labels_comments_and_pagination(github_env: GitHubCl
         params={"state": "open", "per_page": 2, "page": 1},
     )
     assert page1.status_code == 200
-    assert [i["number"] for i in page1.json()] == [1, 2]
+    assert [i["number"] for i in page1.json()] == [4, 3]
     assert 'rel="next"' in page1.headers["Link"]
     assert 'rel="last"' in page1.headers["Link"]
+
+    page1_asc = await client.get(
+        "/github/repos/acme/support/issues",
+        params={"state": "open", "direction": "asc", "per_page": 2, "page": 1},
+    )
+    assert page1_asc.status_code == 200
+    assert [i["number"] for i in page1_asc.json()] == [1, 2]
 
     filtered = await client.get(
         "/github/repos/acme/support/issues",
         params={"labels": "billing"},
     )
-    assert [i["number"] for i in filtered.json()] == [2, 4]
+    assert [i["number"] for i in filtered.json()] == [4, 2]
 
     comment = await client.post(
         "/github/repos/acme/support/issues/2/comments",
@@ -143,12 +150,44 @@ async def test_github_issues_labels_comments_and_pagination(github_env: GitHubCl
     assert removed.status_code == 200
     assert [lbl["name"] for lbl in removed.json()] == ["billing"]
 
+    by_comments = await client.get(
+        "/github/repos/acme/support/issues",
+        params={"state": "all", "sort": "comments", "direction": "desc"},
+    )
+    assert by_comments.status_code == 200
+    assert by_comments.json()[0]["number"] == 2
+
+    post_updated = await client.post(
+        "/github/repos/acme/support/issues/2",
+        json={"title": "Issue #2 via POST"},
+        headers=auth,
+    )
+    assert post_updated.status_code == 200
+    assert post_updated.json()["title"] == "Issue #2 via POST"
+    assert 'rel="deprecation"' in post_updated.headers["Link"]
+
+    invalid_token = await client.get(
+        "/github/repos/acme/support",
+        headers={"Authorization": "Bearer definitely-not-a-valid-token"},
+    )
+    assert invalid_token.status_code == 401
+    assert invalid_token.json()["status"] == "401"
+
     invalid_title = await client.post(
         "/github/repos/acme/support/issues",
         json={"title": "   "},
         headers=auth,
     )
     assert invalid_title.status_code == 422
+
+    missing_title = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"body": "missing"},
+        headers=auth,
+    )
+    assert missing_title.status_code == 422
+    assert missing_title.json()["message"] == 'Invalid request.\n\n"title" wasn\'t supplied.'
+    assert missing_title.json()["status"] == "422"
 
     bad_label_del = await client.delete(
         "/github/repos/acme/support/labels/does-not-exist",
@@ -226,6 +265,15 @@ async def test_github_pr_state_machine_reviews_and_pagination(
     assert 'rel="next"' in pr_page1.headers["Link"]
     assert 'rel="last"' in pr_page1.headers["Link"]
 
+    # PRs are included in GET /issues with a "pull_request" summary object.
+    issues_with_prs = await client.get(
+        "/github/repos/acme/support/issues",
+        params={"state": "all"},
+    )
+    assert issues_with_prs.status_code == 200
+    pr_items = [item for item in issues_with_prs.json() if "pull_request" in item]
+    assert {item["number"] for item in pr_items} == {2, 3}
+
     bad_review = await client.post(
         f"/github/repos/acme/support/pulls/{pr_num}/reviews",
         json={"event": "BOGUS", "body": "Invalid"},
@@ -241,10 +289,21 @@ async def test_github_pr_state_machine_reviews_and_pagination(
     assert req_changes.status_code == 200
     assert req_changes.json()["state"] == "CHANGES_REQUESTED"
 
+    # Author cannot approve their own pull request.
+    self_approve = await client.post(
+        f"/github/repos/acme/support/pulls/{pr_num}/reviews",
+        json={"event": "APPROVE", "body": "Self LGTM"},
+        headers=auth,
+    )
+    assert self_approve.status_code == 422
+    assert self_approve.json()["message"] == "Unprocessable Entity"
+    assert self_approve.json()["status"] == "422"
+
+    reviewer_auth = {"Authorization": "Bearer actor:reviewer"}
     approved = await client.post(
         f"/github/repos/acme/support/pulls/{pr_num}/reviews",
         json={"event": "APPROVE", "body": "LGTM"},
-        headers=auth,
+        headers=reviewer_auth,
     )
     assert approved.status_code == 200
     assert approved.json()["state"] == "APPROVED"
@@ -276,3 +335,38 @@ async def test_github_pr_state_machine_reviews_and_pagination(
     )
     assert reopen_merged.status_code == 422
     assert "cannot reopen" in reopen_merged.json()["message"].lower()
+
+
+async def test_github_invalid_int_params_return_github_envelopes(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "Bearer actor:maintainer"}
+
+    bad_query = await client.get(
+        "/github/repos/acme/support/issues",
+        params={"per_page": "false"},
+        headers=auth,
+    )
+    assert bad_query.status_code == 422
+    body = bad_query.json()
+    assert "detail" not in body
+    assert body["status"] == "422"
+    assert "message" in body and "documentation_url" in body and "errors" in body
+
+    bad_issue_path = await client.get(
+        "/github/repos/acme/support/issues/not-a-number",
+        headers=auth,
+    )
+    assert bad_issue_path.status_code == 404
+    assert bad_issue_path.json()["message"] == "Not Found"
+    assert bad_issue_path.json()["status"] == "404"
+
+    bad_pr_patch = await client.patch(
+        "/github/repos/acme/support/pulls/not-a-number",
+        json={"title": "ignored"},
+        headers=auth,
+    )
+    assert bad_pr_patch.status_code == 422
+    assert "detail" not in bad_pr_patch.json()
+    assert bad_pr_patch.json()["status"] == "422"

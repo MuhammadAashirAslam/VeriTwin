@@ -28,6 +28,7 @@ from veritwin.twins.github.models import (
     serialize_comment,
     serialize_issue,
     serialize_label,
+    serialize_pr_as_issue,
     serialize_pr_comment,
     serialize_pull_request,
     serialize_repo,
@@ -37,6 +38,9 @@ from veritwin.twins.github.models import (
 )
 
 _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+_ISSUE_UPDATE_DEPRECATION_LINK = (
+    '<https://docs.github.com/rest/issues/issues#update-an-issue>; rel="deprecation"'
+)
 
 GITHUB_TABLES: tuple[str, ...] = (
     "github_repos",
@@ -71,16 +75,16 @@ def _error_response(err: GitHubAPIError) -> JSONResponse:
     )
 
 
-async def _parse_json_body(request: Request) -> dict[str, Any]:
+async def _parse_json_body(request: Request, *, error_status: int = 400) -> dict[str, Any]:
     raw = await request.body()
     if not raw or not raw.strip():
         return {}
     try:
         decoded = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise GitHubAPIError(400, f"Problems parsing JSON: {exc}") from exc
+        raise GitHubAPIError(error_status, f"Problems parsing JSON: {exc}") from exc
     if not isinstance(decoded, dict):
-        raise GitHubAPIError(400, "Request body should be a JSON object.")
+        raise GitHubAPIError(error_status, "Request body should be a JSON object.")
     return decoded
 
 
@@ -149,14 +153,19 @@ def _require_issue(conn: sqlite3.Connection, repo_id: int, issue_number: int) ->
     return row
 
 
-def _fetch_issue_labels(conn: sqlite3.Connection, issue_id: int) -> list[dict[str, Any]]:
+def _fetch_issue_labels(
+    conn: sqlite3.Connection,
+    issue_id: int,
+    *,
+    repo_full_name: str = "",
+) -> list[dict[str, Any]]:
     rows = conn.execute(
         "SELECT l.* FROM github_labels l "
         "JOIN github_issue_labels il ON il.label_id = l.id "
         "WHERE il.issue_id = ? ORDER BY l.name ASC",
         (issue_id,),
     ).fetchall()
-    return [serialize_label(r) for r in rows]
+    return [serialize_label(r, repo_full_name=repo_full_name) for r in rows]
 
 
 def _serialize_issue_row(
@@ -165,7 +174,7 @@ def _serialize_issue_row(
     repo_full_name: str,
 ) -> dict[str, Any]:
     issue_id = int(row["id"])
-    labels = _fetch_issue_labels(conn, issue_id)
+    labels = _fetch_issue_labels(conn, issue_id, repo_full_name=repo_full_name)
     count = int(
         conn.execute(
             "SELECT COUNT(*) FROM github_issue_comments WHERE issue_id = ?",
@@ -173,6 +182,39 @@ def _serialize_issue_row(
         ).fetchone()[0]
     )
     return serialize_issue(row, repo_full_name=repo_full_name, labels=labels, comments_count=count)
+
+
+def _serialize_pr_row(
+    conn: sqlite3.Connection,
+    pr_row: sqlite3.Row,
+    repo_row: sqlite3.Row,
+) -> dict[str, Any]:
+    repo_id = int(repo_row["id"])
+    repo_full_name = str(repo_row["full_name"])
+    pr_id = int(pr_row["id"])
+    pr_number = int(pr_row["number"])
+    comments_count = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM github_issue_comments c "
+            "JOIN github_issues i ON i.id = c.issue_id "
+            "WHERE i.repo_id = ? AND i.number = ?",
+            (repo_id, pr_number),
+        ).fetchone()[0]
+    )
+    review_comments_count = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM github_pr_reviews "
+            "WHERE pr_id = ? AND state = 'COMMENTED' AND body != ''",
+            (pr_id,),
+        ).fetchone()[0]
+    )
+    return serialize_pull_request(
+        pr_row,
+        repo_full_name=repo_full_name,
+        repo_payload=serialize_repo(repo_row),
+        comments_count=comments_count,
+        review_comments_count=review_comments_count,
+    )
 
 
 def _ensure_label(
@@ -262,17 +304,39 @@ def _create_issue_record(
     actor: str,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
+    if "title" not in payload or payload.get("title") is None:
+        raise GitHubAPIError(422, 'Invalid request.\n\n"title" wasn\'t supplied.')
     raw_title = payload.get("title")
-    if not raw_title or not str(raw_title).strip():
+    if not isinstance(raw_title, str) or not raw_title.strip():
         raise GitHubAPIError(
             422,
             "Validation Failed",
             errors=[{"resource": "Issue", "field": "title", "code": "missing_field"}],
         )
+    raw_body = payload.get("body")
+    if raw_body is not None and not isinstance(raw_body, str):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Issue", "field": "body", "code": "invalid"}],
+        )
+    raw_assignee = payload.get("assignee")
+    if raw_assignee is not None and not isinstance(raw_assignee, str):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Issue", "field": "assignee", "code": "invalid"}],
+        )
+    raw_labels = payload.get("labels")
+    if raw_labels is not None and not isinstance(raw_labels, list):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Issue", "field": "labels", "code": "invalid"}],
+        )
     repo_id = int(repo_row["id"])
     number = _next_issue_or_pr_number(conn, repo_id)
     now = utc_now_iso()
-    assignee = payload.get("assignee")
     cursor = conn.execute(
         "INSERT INTO github_issues "
         "(repo_id, number, title, body, state, author, assignee, "
@@ -281,18 +345,17 @@ def _create_issue_record(
         (
             repo_id,
             number,
-            str(raw_title).strip(),
-            str(payload.get("body", "")),
+            raw_title.strip(),
+            raw_body if raw_body is not None else "",
             actor,
-            str(assignee) if assignee is not None else None,
+            raw_assignee,
             now,
             now,
         ),
     )
     issue_id = int(cursor.lastrowid or 0)
-    labels = payload.get("labels")
-    if isinstance(labels, list):
-        _attach_labels(conn, repo_id, issue_id, [str(item) for item in labels])
+    if isinstance(raw_labels, list):
+        _attach_labels(conn, repo_id, issue_id, [str(item) for item in raw_labels])
     row = conn.execute("SELECT * FROM github_issues WHERE id = ?", (issue_id,)).fetchone()
     return _serialize_issue_row(conn, row, str(repo_row["full_name"]))
 
@@ -354,8 +417,10 @@ def _create_issue_comment_record(
     actor: str,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
+    if "body" not in payload or payload.get("body") is None:
+        raise GitHubAPIError(422, 'Invalid request.\n\n"body" wasn\'t supplied.')
     raw_body = payload.get("body")
-    if raw_body is None or not str(raw_body).strip():
+    if not isinstance(raw_body, str) or not raw_body.strip():
         raise GitHubAPIError(
             422,
             "Validation Failed",
@@ -368,7 +433,7 @@ def _create_issue_comment_record(
     cursor = conn.execute(
         "INSERT INTO github_issue_comments (issue_id, author, body, created_at, updated_at) "
         "VALUES (?, ?, ?, ?, ?)",
-        (issue_id, actor, str(raw_body), now, now),
+        (issue_id, actor, raw_body, now, now),
     )
     conn.execute("UPDATE github_issues SET updated_at = ? WHERE id = ?", (now, issue_id))
     comment_row = conn.execute(
@@ -380,6 +445,46 @@ def _create_issue_comment_record(
         repo_full_name=str(repo_row["full_name"]),
         issue_number=issue_number,
     )
+
+
+def _parse_int_query(raw: str, field: str) -> int:
+    stripped = raw.strip()
+    digits = stripped[1:] if stripped.startswith(("+", "-")) else stripped
+    if not digits.isascii() or not digits.isdigit():
+        raise GitHubAPIError(
+            422,
+            f"Validation Failed: {field} must be an integer.",
+            errors=[{"resource": "Query", "field": field, "code": "invalid"}],
+        )
+    return int(stripped)
+
+
+def _parse_int_path(
+    raw: str,
+    *,
+    error_status: int = 404,
+    resource: str = "Resource",
+    field: str = "id",
+) -> int:
+    stripped = raw.strip()
+    if not stripped.isascii() or not stripped.isdigit():
+        if error_status == 404:
+            raise GitHubAPIError(404, "Not Found")
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": resource, "field": field, "code": "invalid"}],
+        )
+    value = int(stripped)
+    if value <= 0:
+        if error_status == 404:
+            raise GitHubAPIError(404, "Not Found")
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": resource, "field": field, "code": "invalid"}],
+        )
+    return value
 
 
 def _validate_pagination(page: int, per_page: int) -> tuple[int, int]:
@@ -414,23 +519,49 @@ def _create_pr_record(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     raw_title = payload.get("title")
-    raw_head = payload.get("head") or payload.get("head_branch")
-    raw_base = payload.get("base") or payload.get("base_branch") or repo_row["default_branch"]
+    raw_head = payload.get("head") if "head" in payload else payload.get("head_branch")
+    raw_base = (
+        payload.get("base")
+        if "base" in payload
+        else payload.get("base_branch", repo_row["default_branch"])
+    )
+    if raw_base is None:
+        raw_base = repo_row["default_branch"]
 
-    if not raw_title or not str(raw_title).strip():
+    if not isinstance(raw_title, str) or not raw_title.strip():
         raise GitHubAPIError(
             422,
             "Validation Failed",
             errors=[{"resource": "PullRequest", "field": "title", "code": "missing_field"}],
         )
-    if not raw_head or not str(raw_head).strip():
+    if not isinstance(raw_head, str) or not raw_head.strip():
         raise GitHubAPIError(
             422,
             "Validation Failed",
             errors=[{"resource": "PullRequest", "field": "head", "code": "missing_field"}],
         )
-    head_branch = str(raw_head).strip()
-    base_branch = str(raw_base).strip()
+    if not isinstance(raw_base, str) or not raw_base.strip():
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "PullRequest", "field": "base", "code": "invalid"}],
+        )
+    raw_body = payload.get("body")
+    if raw_body is not None and not isinstance(raw_body, str):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "PullRequest", "field": "body", "code": "invalid"}],
+        )
+    raw_draft = payload.get("draft", False)
+    if not isinstance(raw_draft, bool):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "PullRequest", "field": "draft", "code": "invalid"}],
+        )
+    head_branch = raw_head.strip()
+    base_branch = raw_base.strip()
     if head_branch == base_branch:
         raise GitHubAPIError(
             422,
@@ -449,12 +580,12 @@ def _create_pr_record(
         (
             repo_id,
             number,
-            str(raw_title).strip(),
-            str(payload.get("body", "")),
+            raw_title.strip(),
+            raw_body if raw_body is not None else "",
             head_branch,
             base_branch,
             actor,
-            1 if payload.get("draft", False) else 0,
+            1 if raw_draft else 0,
             now,
             now,
         ),
@@ -463,7 +594,7 @@ def _create_pr_record(
         "SELECT * FROM github_pull_requests WHERE id = ?",
         (cursor.lastrowid,),
     ).fetchone()
-    return serialize_pull_request(row, repo_full_name=str(repo_row["full_name"]))
+    return _serialize_pr_row(conn, row, repo_row)
 
 
 def _update_pr_record(
@@ -476,13 +607,48 @@ def _update_pr_record(
     row = _require_pr(conn, repo_id, pull_number)
     pr_id = int(row["id"])
 
-    title = str(payload["title"]).strip() if "title" in payload else str(row["title"])
-    body = str(payload["body"]) if "body" in payload else str(row["body"])
-    draft = int(bool(payload["draft"])) if "draft" in payload else int(row["draft"])
+    if "title" in payload:
+        if not isinstance(payload["title"], str) or not payload["title"].strip():
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "PullRequest", "field": "title", "code": "invalid"}],
+            )
+        title = payload["title"].strip()
+    else:
+        title = str(row["title"])
+
+    if "body" in payload:
+        if payload["body"] is not None and not isinstance(payload["body"], str):
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "PullRequest", "field": "body", "code": "invalid"}],
+            )
+        body = payload["body"] if payload["body"] is not None else ""
+    else:
+        body = str(row["body"])
+
+    if "draft" in payload:
+        if not isinstance(payload["draft"], bool):
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "PullRequest", "field": "draft", "code": "invalid"}],
+            )
+        draft = int(payload["draft"])
+    else:
+        draft = int(row["draft"])
     state = str(row["state"])
 
     if "state" in payload:
-        new_state = str(payload["state"]).lower()
+        if not isinstance(payload["state"], str):
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "PullRequest", "field": "state", "code": "invalid"}],
+            )
+        new_state = payload["state"].lower()
         if new_state not in {"open", "closed"}:
             raise GitHubAPIError(
                 422,
@@ -505,7 +671,7 @@ def _update_pr_record(
         (title, body, state, draft, now, pr_id),
     )
     updated = conn.execute("SELECT * FROM github_pull_requests WHERE id = ?", (pr_id,)).fetchone()
-    return serialize_pull_request(updated, repo_full_name=str(repo_row["full_name"]))
+    return _serialize_pr_row(conn, updated, repo_row)
 
 
 def _merge_pr_record(
@@ -586,6 +752,12 @@ def _create_pr_review_record(
 
     repo_id = int(repo_row["id"])
     pr_row = _require_pr(conn, repo_id, pull_number)
+    if review_state == "APPROVED" and actor.lower() == str(pr_row["author"]).lower():
+        raise GitHubAPIError(
+            422,
+            "Unprocessable Entity",
+            errors=["Can not approve your own pull request"],
+        )
     now = utc_now_iso()
     body = str(payload.get("body", ""))
     cursor = conn.execute(
@@ -910,9 +1082,9 @@ class GitHubTwin(BaseTwin):
     def absent_paths(self) -> tuple[tuple[str, str, str], ...]:
         return (
             (
-                "POST",
+                "DELETE",
                 "/repos/*/*/issues/*",
-                "GitHub updates issues with PATCH, not POST",
+                "GitHub REST API does not support deleting issues via DELETE",
             ),
             (
                 "*",
@@ -950,6 +1122,7 @@ class GitHubTwin(BaseTwin):
                 {
                     "message": "Bad credentials",
                     "documentation_url": GITHUB_DOCS_URL,
+                    "status": "401",
                 },
             )
         return None
@@ -1124,15 +1297,18 @@ class GitHubTwin(BaseTwin):
         async def list_user_repos(
             owner: str,
             request: Request,
-            page: int = 1,
-            per_page: int = 30,
+            page: str = "1",
+            per_page: str = "30",
         ) -> JSONResponse:
             try:
                 auth_header = request.headers.get("authorization")
                 authorized = bool(auth_header and auth_header.strip())
                 if authorized:
                     resolve_github_actor(auth_header, required=True)
-                page, per_page = _validate_pagination(page, per_page)
+                page_num, per_page_num = _validate_pagination(
+                    _parse_int_query(page, "page"),
+                    _parse_int_query(per_page, "per_page"),
+                )
                 conn = get_conn()
                 if authorized:
                     rows = conn.execute(
@@ -1146,13 +1322,13 @@ class GitHubTwin(BaseTwin):
                         (owner,),
                     ).fetchall()
                 total = len(rows)
-                start = (page - 1) * per_page
-                page_rows = rows[start : start + per_page]
+                start = (page_num - 1) * per_page_num
+                page_rows = rows[start : start + per_page_num]
                 link = build_link_header(
                     str(request.url).split("?", 1)[0],
                     {},
-                    page=page,
-                    per_page=per_page,
+                    page=page_num,
+                    per_page=per_page_num,
                     total_count=total,
                 )
                 return _json_response([serialize_repo(r) for r in page_rows], link=link)
@@ -1184,7 +1360,10 @@ class GitHubTwin(BaseTwin):
                     "SELECT * FROM github_labels WHERE repo_id = ? ORDER BY name ASC",
                     (int(repo_row["id"]),),
                 ).fetchall()
-                return _json_response([serialize_label(r) for r in rows])
+                repo_full_name = str(repo_row["full_name"])
+                return _json_response(
+                    [serialize_label(r, repo_full_name=repo_full_name) for r in rows]
+                )
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
@@ -1192,18 +1371,40 @@ class GitHubTwin(BaseTwin):
         async def create_label(owner: str, repo: str, request: Request) -> JSONResponse:
             try:
                 resolve_github_actor(request.headers.get("authorization"), required=True)
-                payload = await _parse_json_body(request)
+                payload = await _parse_json_body(request, error_status=422)
                 raw_name = payload.get("name")
-                if not raw_name or not str(raw_name).strip():
+                if not isinstance(raw_name, str) or not raw_name.strip():
                     raise GitHubAPIError(
                         422,
                         "Validation Failed",
                         errors=[{"resource": "Label", "field": "name", "code": "missing_field"}],
                     )
+                raw_color = payload.get("color")
+                if raw_color is None:
+                    color = "ededed"
+                elif isinstance(raw_color, str):
+                    color = raw_color.lstrip("#") or "ededed"
+                else:
+                    raise GitHubAPIError(
+                        422,
+                        "Validation Failed",
+                        errors=[{"resource": "Label", "field": "color", "code": "invalid"}],
+                    )
+                raw_description = payload.get("description")
+                if raw_description is None:
+                    description = ""
+                elif isinstance(raw_description, str):
+                    description = raw_description
+                else:
+                    raise GitHubAPIError(
+                        422,
+                        "Validation Failed",
+                        errors=[{"resource": "Label", "field": "description", "code": "invalid"}],
+                    )
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
                 repo_id = int(repo_row["id"])
-                name = str(raw_name).strip()
+                name = raw_name.strip()
                 existing = conn.execute(
                     "SELECT 1 FROM github_labels WHERE repo_id = ? AND name = ?",
                     (repo_id, name),
@@ -1217,19 +1418,17 @@ class GitHubTwin(BaseTwin):
                 cursor = conn.execute(
                     "INSERT INTO github_labels (repo_id, name, color, description) "
                     "VALUES (?, ?, ?, ?)",
-                    (
-                        repo_id,
-                        name,
-                        str(payload.get("color", "ededed")).lstrip("#"),
-                        str(payload.get("description", "")),
-                    ),
+                    (repo_id, name, color, description),
                 )
                 conn.commit()
                 row = conn.execute(
                     "SELECT * FROM github_labels WHERE id = ?",
                     (cursor.lastrowid,),
                 ).fetchone()
-                return _json_response(serialize_label(row), status_code=201)
+                return _json_response(
+                    serialize_label(row, repo_full_name=str(repo_row["full_name"])),
+                    status_code=201,
+                )
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
@@ -1257,22 +1456,34 @@ class GitHubTwin(BaseTwin):
             request: Request,
             state: str = "open",
             labels: str | None = None,
-            page: int = 1,
-            per_page: int = 30,
+            sort: str = "created",
+            direction: str = "desc",
+            page: str = "1",
+            per_page: str = "30",
         ) -> JSONResponse:
             try:
                 auth_header = request.headers.get("authorization")
                 authorized = bool(auth_header and auth_header.strip())
                 if authorized:
                     resolve_github_actor(auth_header, required=True)
-                page, per_page = _validate_pagination(page, per_page)
+                page_num, per_page_num = _validate_pagination(
+                    _parse_int_query(page, "page"),
+                    _parse_int_query(per_page, "per_page"),
+                )
                 state_filter = state.lower()
                 if state_filter not in {"open", "closed", "all"}:
                     raise GitHubAPIError(422, "Validation Failed: invalid state filter.")
+                sort_key = sort.lower()
+                if sort_key not in {"created", "updated", "comments"}:
+                    raise GitHubAPIError(422, "Validation Failed: invalid sort parameter.")
+                dir_key = direction.lower()
+                if dir_key not in {"asc", "desc"}:
+                    raise GitHubAPIError(422, "Validation Failed: invalid direction parameter.")
 
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
                 repo_id = int(repo_row["id"])
+                repo_full_name = str(repo_row["full_name"])
                 clauses = ["i.repo_id = ?"]
                 values: list[Any] = [repo_id]
                 if state_filter != "all":
@@ -1291,29 +1502,72 @@ class GitHubTwin(BaseTwin):
                     values.append(lbl)
 
                 where_sql = " AND ".join(clauses)
-                rows = conn.execute(
+                issue_rows = conn.execute(
                     f"SELECT i.* FROM github_issues i WHERE {where_sql} ORDER BY i.number ASC",
                     values,
                 ).fetchall()
-                total = len(rows)
-                start = (page - 1) * per_page
-                page_rows = rows[start : start + per_page]
+                items: list[dict[str, Any]] = [
+                    _serialize_issue_row(conn, r, repo_full_name) for r in issue_rows
+                ]
+                by_number: dict[int, dict[str, Any]] = {int(item["number"]): item for item in items}
+
+                pr_clauses = ["repo_id = ?"]
+                pr_values: list[Any] = [repo_id]
+                if state_filter != "all":
+                    pr_clauses.append("state = ?")
+                    pr_values.append(state_filter)
+                pr_rows = conn.execute(
+                    f"SELECT * FROM github_pull_requests WHERE {' AND '.join(pr_clauses)} "
+                    "ORDER BY number ASC",
+                    pr_values,
+                ).fetchall()
+                for pr_row in pr_rows:
+                    pr_num = int(pr_row["number"])
+                    pr_summary = {
+                        "url": f"https://api.github.com/repos/{repo_full_name}/pulls/{pr_num}",
+                        "html_url": f"https://github.com/{repo_full_name}/pull/{pr_num}",
+                        "diff_url": f"https://github.com/{repo_full_name}/pull/{pr_num}.diff",
+                        "patch_url": f"https://github.com/{repo_full_name}/pull/{pr_num}.patch",
+                        "merged_at": pr_row["merged_at"],
+                    }
+                    if pr_num in by_number:
+                        by_number[pr_num]["pull_request"] = pr_summary
+                    elif not required_labels:
+                        items.append(serialize_pr_as_issue(pr_row, repo_full_name=repo_full_name))
+
+                reverse = dir_key == "desc"
+                if sort_key == "comments":
+                    items.sort(
+                        key=lambda it: (int(it["comments"]), int(it["number"])), reverse=reverse
+                    )
+                elif sort_key == "updated":
+                    items.sort(
+                        key=lambda it: (str(it["updated_at"]), int(it["number"])), reverse=reverse
+                    )
+                else:
+                    items.sort(
+                        key=lambda it: (str(it["created_at"]), int(it["number"])), reverse=reverse
+                    )
+
+                total = len(items)
+                start = (page_num - 1) * per_page_num
+                page_items = items[start : start + per_page_num]
 
                 query_params: dict[str, Any] = {"state": state_filter}
                 if required_labels:
                     query_params["labels"] = ",".join(required_labels)
+                if sort_key != "created":
+                    query_params["sort"] = sort_key
+                if dir_key != "desc":
+                    query_params["direction"] = dir_key
                 link = build_link_header(
                     str(request.url).split("?", 1)[0],
                     query_params,
-                    page=page,
-                    per_page=per_page,
+                    page=page_num,
+                    per_page=per_page_num,
                     total_count=total,
                 )
-                repo_full_name = str(repo_row["full_name"])
-                return _json_response(
-                    [_serialize_issue_row(conn, r, repo_full_name) for r in page_rows],
-                    link=link,
-                )
+                return _json_response(page_items, link=link)
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
@@ -1334,7 +1588,7 @@ class GitHubTwin(BaseTwin):
         async def get_issue_comment(
             owner: str,
             repo: str,
-            comment_id: int,
+            comment_id: str,
             request: Request,
         ) -> JSONResponse:
             try:
@@ -1342,13 +1596,14 @@ class GitHubTwin(BaseTwin):
                 authorized = bool(auth_header and auth_header.strip())
                 if authorized:
                     resolve_github_actor(auth_header, required=True)
+                comment_num = _parse_int_path(comment_id, error_status=404)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
                 row = conn.execute(
                     "SELECT c.*, i.number AS issue_number FROM github_issue_comments c "
                     "JOIN github_issues i ON i.id = c.issue_id "
                     "WHERE c.id = ? AND i.repo_id = ?",
-                    (comment_id, int(repo_row["id"])),
+                    (comment_num, int(repo_row["id"])),
                 ).fetchone()
                 if row is None:
                     raise GitHubAPIError(404, "Not Found")
@@ -1366,7 +1621,7 @@ class GitHubTwin(BaseTwin):
         async def get_issue(
             owner: str,
             repo: str,
-            issue_number: int,
+            issue_number: str,
             request: Request,
         ) -> JSONResponse:
             try:
@@ -1374,9 +1629,10 @@ class GitHubTwin(BaseTwin):
                 authorized = bool(auth_header and auth_header.strip())
                 if authorized:
                     resolve_github_actor(auth_header, required=True)
+                issue_num = _parse_int_path(issue_number, error_status=404)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
-                issue_row = _require_issue(conn, int(repo_row["id"]), issue_number)
+                issue_row = _require_issue(conn, int(repo_row["id"]), issue_num)
                 return _json_response(
                     _serialize_issue_row(conn, issue_row, str(repo_row["full_name"]))
                 )
@@ -1387,17 +1643,37 @@ class GitHubTwin(BaseTwin):
         async def update_issue(
             owner: str,
             repo: str,
-            issue_number: int,
+            issue_number: str,
             request: Request,
         ) -> JSONResponse:
             try:
                 resolve_github_actor(request.headers.get("authorization"), required=True)
+                issue_num = _parse_int_path(issue_number, error_status=404)
                 payload = await _parse_json_body(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
-                issue_obj = _update_issue_record(conn, repo_row, issue_number, payload)
+                issue_obj = _update_issue_record(conn, repo_row, issue_num, payload)
                 conn.commit()
                 return _json_response(issue_obj)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.post("/repos/{owner}/{repo}/issues/{issue_number}")
+        async def update_issue_post_alias(
+            owner: str,
+            repo: str,
+            issue_number: str,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                issue_num = _parse_int_path(issue_number, error_status=404)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                issue_obj = _update_issue_record(conn, repo_row, issue_num, payload)
+                conn.commit()
+                return _json_response(issue_obj, link=_ISSUE_UPDATE_DEPRECATION_LINK)
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
@@ -1405,7 +1681,7 @@ class GitHubTwin(BaseTwin):
         async def list_issue_labels(
             owner: str,
             repo: str,
-            issue_number: int,
+            issue_number: str,
             request: Request,
         ) -> JSONResponse:
             try:
@@ -1413,10 +1689,17 @@ class GitHubTwin(BaseTwin):
                 authorized = bool(auth_header and auth_header.strip())
                 if authorized:
                     resolve_github_actor(auth_header, required=True)
+                issue_num = _parse_int_path(issue_number, error_status=404)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
-                issue_row = _require_issue(conn, int(repo_row["id"]), issue_number)
-                return _json_response(_fetch_issue_labels(conn, int(issue_row["id"])))
+                issue_row = _require_issue(conn, int(repo_row["id"]), issue_num)
+                return _json_response(
+                    _fetch_issue_labels(
+                        conn,
+                        int(issue_row["id"]),
+                        repo_full_name=str(repo_row["full_name"]),
+                    )
+                )
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
@@ -1424,20 +1707,23 @@ class GitHubTwin(BaseTwin):
         async def add_issue_labels(
             owner: str,
             repo: str,
-            issue_number: int,
+            issue_number: str,
             request: Request,
         ) -> JSONResponse:
             try:
                 resolve_github_actor(request.headers.get("authorization"), required=True)
+                issue_num = _parse_int_path(issue_number, error_status=404)
                 labels = await _parse_labels_payload(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
                 repo_id = int(repo_row["id"])
-                issue_row = _require_issue(conn, repo_id, issue_number)
+                issue_row = _require_issue(conn, repo_id, issue_num)
                 issue_id = int(issue_row["id"])
                 _attach_labels(conn, repo_id, issue_id, labels)
                 conn.commit()
-                return _json_response(_fetch_issue_labels(conn, issue_id))
+                return _json_response(
+                    _fetch_issue_labels(conn, issue_id, repo_full_name=str(repo_row["full_name"]))
+                )
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
@@ -1445,21 +1731,24 @@ class GitHubTwin(BaseTwin):
         async def replace_issue_labels(
             owner: str,
             repo: str,
-            issue_number: int,
+            issue_number: str,
             request: Request,
         ) -> JSONResponse:
             try:
                 resolve_github_actor(request.headers.get("authorization"), required=True)
+                issue_num = _parse_int_path(issue_number, error_status=404)
                 labels = await _parse_labels_payload(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
                 repo_id = int(repo_row["id"])
-                issue_row = _require_issue(conn, repo_id, issue_number)
+                issue_row = _require_issue(conn, repo_id, issue_num)
                 issue_id = int(issue_row["id"])
                 conn.execute("DELETE FROM github_issue_labels WHERE issue_id = ?", (issue_id,))
                 _attach_labels(conn, repo_id, issue_id, labels)
                 conn.commit()
-                return _json_response(_fetch_issue_labels(conn, issue_id))
+                return _json_response(
+                    _fetch_issue_labels(conn, issue_id, repo_full_name=str(repo_row["full_name"]))
+                )
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
@@ -1467,16 +1756,17 @@ class GitHubTwin(BaseTwin):
         async def remove_issue_label(
             owner: str,
             repo: str,
-            issue_number: int,
+            issue_number: str,
             name: str,
             request: Request,
         ) -> JSONResponse:
             try:
                 resolve_github_actor(request.headers.get("authorization"), required=True)
+                issue_num = _parse_int_path(issue_number, error_status=404)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
                 repo_id = int(repo_row["id"])
-                issue_row = _require_issue(conn, repo_id, issue_number)
+                issue_row = _require_issue(conn, repo_id, issue_num)
                 issue_id = int(issue_row["id"])
                 label_row = conn.execute(
                     "SELECT id FROM github_labels WHERE repo_id = ? AND name = ?",
@@ -1489,7 +1779,9 @@ class GitHubTwin(BaseTwin):
                     (issue_id, int(label_row["id"])),
                 )
                 conn.commit()
-                return _json_response(_fetch_issue_labels(conn, issue_id))
+                return _json_response(
+                    _fetch_issue_labels(conn, issue_id, repo_full_name=str(repo_row["full_name"]))
+                )
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
@@ -1497,40 +1789,42 @@ class GitHubTwin(BaseTwin):
         async def list_issue_comments(
             owner: str,
             repo: str,
-            issue_number: int,
+            issue_number: str,
             request: Request,
-            page: int = 1,
-            per_page: int = 30,
+            page: str = "1",
+            per_page: str = "30",
         ) -> JSONResponse:
             try:
                 auth_header = request.headers.get("authorization")
                 authorized = bool(auth_header and auth_header.strip())
                 if authorized:
                     resolve_github_actor(auth_header, required=True)
-                page, per_page = _validate_pagination(page, per_page)
+                issue_num = _parse_int_path(issue_number, error_status=404)
+                page_num, per_page_num = _validate_pagination(
+                    _parse_int_query(page, "page"),
+                    _parse_int_query(per_page, "per_page"),
+                )
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
-                issue_row = _require_issue(conn, int(repo_row["id"]), issue_number)
+                issue_row = _require_issue(conn, int(repo_row["id"]), issue_num)
                 rows = conn.execute(
                     "SELECT * FROM github_issue_comments WHERE issue_id = ? ORDER BY id ASC",
                     (int(issue_row["id"]),),
                 ).fetchall()
                 total = len(rows)
-                start = (page - 1) * per_page
-                page_rows = rows[start : start + per_page]
+                start = (page_num - 1) * per_page_num
+                page_rows = rows[start : start + per_page_num]
                 link = build_link_header(
                     str(request.url).split("?", 1)[0],
                     {},
-                    page=page,
-                    per_page=per_page,
+                    page=page_num,
+                    per_page=per_page_num,
                     total_count=total,
                 )
                 repo_full_name = str(repo_row["full_name"])
                 return _json_response(
                     [
-                        serialize_comment(
-                            r, repo_full_name=repo_full_name, issue_number=issue_number
-                        )
+                        serialize_comment(r, repo_full_name=repo_full_name, issue_number=issue_num)
                         for r in page_rows
                     ],
                     link=link,
@@ -1542,16 +1836,17 @@ class GitHubTwin(BaseTwin):
         async def create_issue_comment(
             owner: str,
             repo: str,
-            issue_number: int,
+            issue_number: str,
             request: Request,
         ) -> JSONResponse:
             try:
                 actor = resolve_github_actor(request.headers.get("authorization"), required=True)
+                issue_num = _parse_int_path(issue_number, error_status=404)
                 payload = await _parse_json_body(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
                 comment_obj = _create_issue_comment_record(
-                    conn, repo_row, issue_number, actor, payload
+                    conn, repo_row, issue_num, actor, payload
                 )
                 conn.commit()
                 return _json_response(comment_obj, status_code=201)
@@ -1566,15 +1861,18 @@ class GitHubTwin(BaseTwin):
             state: str = "open",
             head: str | None = None,
             base: str | None = None,
-            page: int = 1,
-            per_page: int = 30,
+            page: str = "1",
+            per_page: str = "30",
         ) -> JSONResponse:
             try:
                 auth_header = request.headers.get("authorization")
                 authorized = bool(auth_header and auth_header.strip())
                 if authorized:
                     resolve_github_actor(auth_header, required=True)
-                page, per_page = _validate_pagination(page, per_page)
+                page_num, per_page_num = _validate_pagination(
+                    _parse_int_query(page, "page"),
+                    _parse_int_query(per_page, "per_page"),
+                )
                 state_filter = state.lower()
                 if state_filter not in {"open", "closed", "all"}:
                     raise GitHubAPIError(422, "Validation Failed: invalid state filter.")
@@ -1600,8 +1898,8 @@ class GitHubTwin(BaseTwin):
                     values,
                 ).fetchall()
                 total = len(rows)
-                start = (page - 1) * per_page
-                page_rows = rows[start : start + per_page]
+                start = (page_num - 1) * per_page_num
+                page_rows = rows[start : start + per_page_num]
 
                 query_params: dict[str, Any] = {"state": state_filter}
                 if head is not None:
@@ -1611,13 +1909,12 @@ class GitHubTwin(BaseTwin):
                 link = build_link_header(
                     str(request.url).split("?", 1)[0],
                     query_params,
-                    page=page,
-                    per_page=per_page,
+                    page=page_num,
+                    per_page=per_page_num,
                     total_count=total,
                 )
-                repo_full_name = str(repo_row["full_name"])
                 return _json_response(
-                    [serialize_pull_request(r, repo_full_name=repo_full_name) for r in page_rows],
+                    [_serialize_pr_row(conn, r, repo_row) for r in page_rows],
                     link=link,
                 )
             except GitHubAPIError as exc:
@@ -1627,7 +1924,7 @@ class GitHubTwin(BaseTwin):
         async def create_pull_request(owner: str, repo: str, request: Request) -> JSONResponse:
             try:
                 actor = resolve_github_actor(request.headers.get("authorization"), required=True)
-                payload = await _parse_json_body(request)
+                payload = await _parse_json_body(request, error_status=422)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
                 pr_obj = _create_pr_record(conn, repo_row, actor, payload)
@@ -1640,7 +1937,7 @@ class GitHubTwin(BaseTwin):
         async def get_pull_request(
             owner: str,
             repo: str,
-            pull_number: int,
+            pull_number: str,
             request: Request,
         ) -> JSONResponse:
             try:
@@ -1648,12 +1945,11 @@ class GitHubTwin(BaseTwin):
                 authorized = bool(auth_header and auth_header.strip())
                 if authorized:
                     resolve_github_actor(auth_header, required=True)
+                pull_num = _parse_int_path(pull_number, error_status=404)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
-                pr_row = _require_pr(conn, int(repo_row["id"]), pull_number)
-                return _json_response(
-                    serialize_pull_request(pr_row, repo_full_name=str(repo_row["full_name"]))
-                )
+                pr_row = _require_pr(conn, int(repo_row["id"]), pull_num)
+                return _json_response(_serialize_pr_row(conn, pr_row, repo_row))
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
@@ -1661,15 +1957,21 @@ class GitHubTwin(BaseTwin):
         async def update_pull_request(
             owner: str,
             repo: str,
-            pull_number: int,
+            pull_number: str,
             request: Request,
         ) -> JSONResponse:
             try:
                 resolve_github_actor(request.headers.get("authorization"), required=True)
-                payload = await _parse_json_body(request)
+                pull_num = _parse_int_path(
+                    pull_number,
+                    error_status=422,
+                    resource="PullRequest",
+                    field="pull_number",
+                )
+                payload = await _parse_json_body(request, error_status=422)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
-                pr_obj = _update_pr_record(conn, repo_row, pull_number, payload)
+                pr_obj = _update_pr_record(conn, repo_row, pull_num, payload)
                 conn.commit()
                 return _json_response(pr_obj)
             except GitHubAPIError as exc:
@@ -1679,15 +1981,16 @@ class GitHubTwin(BaseTwin):
         async def merge_pull_request(
             owner: str,
             repo: str,
-            pull_number: int,
+            pull_number: str,
             request: Request,
         ) -> JSONResponse:
             try:
                 resolve_github_actor(request.headers.get("authorization"), required=True)
+                pull_num = _parse_int_path(pull_number, error_status=404)
                 payload = await _parse_json_body(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
-                result = _merge_pr_record(conn, repo_row, pull_number, payload)
+                result = _merge_pr_record(conn, repo_row, pull_num, payload)
                 conn.commit()
                 return _json_response(result)
             except GitHubAPIError as exc:
@@ -1697,7 +2000,7 @@ class GitHubTwin(BaseTwin):
         async def list_pr_reviews(
             owner: str,
             repo: str,
-            pull_number: int,
+            pull_number: str,
             request: Request,
         ) -> JSONResponse:
             try:
@@ -1705,9 +2008,10 @@ class GitHubTwin(BaseTwin):
                 authorized = bool(auth_header and auth_header.strip())
                 if authorized:
                     resolve_github_actor(auth_header, required=True)
+                pull_num = _parse_int_path(pull_number, error_status=404)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
-                pr_row = _require_pr(conn, int(repo_row["id"]), pull_number)
+                pr_row = _require_pr(conn, int(repo_row["id"]), pull_num)
                 rows = conn.execute(
                     "SELECT * FROM github_pr_reviews WHERE pr_id = ? ORDER BY id ASC",
                     (int(pr_row["id"]),),
@@ -1715,7 +2019,7 @@ class GitHubTwin(BaseTwin):
                 repo_full_name = str(repo_row["full_name"])
                 return _json_response(
                     [
-                        serialize_review(r, repo_full_name=repo_full_name, pr_number=pull_number)
+                        serialize_review(r, repo_full_name=repo_full_name, pr_number=pull_num)
                         for r in rows
                     ]
                 )
@@ -1726,15 +2030,16 @@ class GitHubTwin(BaseTwin):
         async def create_pr_review(
             owner: str,
             repo: str,
-            pull_number: int,
+            pull_number: str,
             request: Request,
         ) -> JSONResponse:
             try:
                 actor = resolve_github_actor(request.headers.get("authorization"), required=True)
+                pull_num = _parse_int_path(pull_number, error_status=404)
                 payload = await _parse_json_body(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
-                review_obj = _create_pr_review_record(conn, repo_row, pull_number, actor, payload)
+                review_obj = _create_pr_review_record(conn, repo_row, pull_num, actor, payload)
                 conn.commit()
                 return _json_response(review_obj)
             except GitHubAPIError as exc:
@@ -1744,7 +2049,7 @@ class GitHubTwin(BaseTwin):
         async def list_pr_comments(
             owner: str,
             repo: str,
-            pull_number: int,
+            pull_number: str,
             request: Request,
         ) -> JSONResponse:
             try:
@@ -1752,9 +2057,10 @@ class GitHubTwin(BaseTwin):
                 authorized = bool(auth_header and auth_header.strip())
                 if authorized:
                     resolve_github_actor(auth_header, required=True)
+                pull_num = _parse_int_path(pull_number, error_status=404)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
-                pr_row = _require_pr(conn, int(repo_row["id"]), pull_number)
+                pr_row = _require_pr(conn, int(repo_row["id"]), pull_num)
                 rows = conn.execute(
                     "SELECT * FROM github_pr_reviews "
                     "WHERE pr_id = ? AND state = 'COMMENTED' AND body != '' "
@@ -1764,9 +2070,7 @@ class GitHubTwin(BaseTwin):
                 repo_full_name = str(repo_row["full_name"])
                 return _json_response(
                     [
-                        serialize_pr_comment(
-                            r, repo_full_name=repo_full_name, pr_number=pull_number
-                        )
+                        serialize_pr_comment(r, repo_full_name=repo_full_name, pr_number=pull_num)
                         for r in rows
                     ]
                 )
@@ -1777,15 +2081,16 @@ class GitHubTwin(BaseTwin):
         async def create_pr_comment(
             owner: str,
             repo: str,
-            pull_number: int,
+            pull_number: str,
             request: Request,
         ) -> JSONResponse:
             try:
                 actor = resolve_github_actor(request.headers.get("authorization"), required=True)
+                pull_num = _parse_int_path(pull_number, error_status=404)
                 payload = await _parse_json_body(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
-                comment_obj = _create_pr_comment_record(conn, repo_row, pull_number, actor, payload)
+                comment_obj = _create_pr_comment_record(conn, repo_row, pull_num, actor, payload)
                 conn.commit()
                 return _json_response(comment_obj, status_code=201)
             except GitHubAPIError as exc:
@@ -2075,7 +2380,11 @@ class GitHubTwin(BaseTwin):
                 )
             _attach_labels(conn, repo_id, issue_id, [str(name) for name in raw_labels])
             conn.commit()
-            return {"labels": _fetch_issue_labels(conn, issue_id)}
+            return {
+                "labels": _fetch_issue_labels(
+                    conn, issue_id, repo_full_name=str(repo_row["full_name"])
+                )
+            }
 
         return [
             MCPToolSpec(

@@ -401,30 +401,36 @@ def test_github_fidelity_hooks(depth_env: GitHubDepthEnv) -> None:
 
     absent = twin.absent_paths()
     absent_pairs = {(method, pattern) for method, pattern, _ in absent}
-    assert ("POST", "/repos/*/*/issues/*") in absent_pairs
+    assert ("DELETE", "/repos/*/*/issues/*") in absent_pairs
     assert ("*", "/v1/*") in absent_pairs
     assert ("*", "/api/*") in absent_pairs
 
     # Missing Authorization header passes through (lets absent_paths / public routes run).
-    assert twin.authenticate_request("POST", "/repos/acme/support/issues/42", {}) is None
+    assert twin.authenticate_request("DELETE", "/repos/acme/support/issues/42", {}) is None
     assert twin.authenticate_request("GET", "/raw/acme/support/main/README.md", {}) is None
 
     # Valid Bearer or token auth passes.
-    assert (
-        twin.authenticate_request(
-            "GET", "/repos/acme/support/actions/secrets", {"Authorization": "Bearer ghp_123"}
+    for valid_header in (
+        "Bearer ghp_123",
+        "Bearer github_pat_abc123",
+        "token actor:bot",
+    ):
+        assert (
+            twin.authenticate_request(
+                "GET", "/repos/acme/support/actions/secrets", {"Authorization": valid_header}
+            )
+            is None
         )
-        is None
-    )
-    assert (
-        twin.authenticate_request(
-            "GET", "/repos/acme/support/actions/runs", {"authorization": "token actor:bot"}
-        )
-        is None
-    )
 
     # Empty or invalid Authorization header is rejected with 401 Bad credentials.
-    for bad_header in ("", "   ", "Bearer ", "Basic abc123", "token"):
+    for bad_header in (
+        "",
+        "   ",
+        "Bearer ",
+        "Bearer definitely-not-a-valid-token",
+        "Basic abc123",
+        "token",
+    ):
         res = twin.authenticate_request(
             "GET", "/repos/acme/support/actions/secrets", {"Authorization": bad_header}
         )
@@ -432,3 +438,4 @@ def test_github_fidelity_hooks(depth_env: GitHubDepthEnv) -> None:
         status, payload = res
         assert status == 401
         assert payload["message"] == "Bad credentials"
+        assert payload["status"] == "401"

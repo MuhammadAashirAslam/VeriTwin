@@ -329,9 +329,8 @@ async def test_fidelity_auth_before_stub_unplanned_and_absent(phase2a_env: Phase
     assert unplanned.json()["_twin_planned"] is False
 
     # 4. Absent path on GitHub returns real 404 and logs absent_hits.
-    absent = await client.post(
+    absent = await client.delete(
         "/github/repos/acme/support/issues/42",
-        json={"title": "wrong verb"},
         headers={"Authorization": "Bearer actor:agent-bot"},
     )
     assert absent.status_code == 404

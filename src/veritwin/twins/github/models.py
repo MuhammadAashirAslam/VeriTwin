@@ -9,11 +9,19 @@ import re
 import sqlite3
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 GITHUB_API_VERSION = "2022-11-28"
 GITHUB_DOCS_URL = "https://docs.github.com/rest"
 DEFAULT_ACTOR = "veritwin-bot"
+_VALID_TOKEN_PREFIXES: tuple[str, ...] = (
+    "ghp_",
+    "github_pat_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+)
 
 
 class GitHubAPIError(Exception):
@@ -24,7 +32,7 @@ class GitHubAPIError(Exception):
         status_code: int,
         message: str,
         *,
-        errors: list[dict[str, Any]] | None = None,
+        errors: list[Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -35,6 +43,7 @@ class GitHubAPIError(Exception):
         payload: dict[str, Any] = {
             "message": self.message,
             "documentation_url": GITHUB_DOCS_URL,
+            "status": str(self.status_code),
         }
         if self.errors is not None:
             payload["errors"] = self.errors
@@ -59,7 +68,15 @@ def github_headers(*, link: str | None = None) -> dict[str, str]:
 
 
 def resolve_github_actor(authorization: str | None, *, required: bool) -> str:
-    """Validate Bearer/token Authorization headers and derive a logical actor login."""
+    """Validate Bearer/token Authorization headers and derive a logical actor login.
+
+    Accepted local token formats (all require a non-empty, whitespace-free body):
+    - ``actor:<login>``: authenticates as ``<login>`` for multi-actor tests.
+    - ``ghp_*``, ``github_pat_*``, ``gho_*``, ``ghu_*``, ``ghs_*``, ``ghr_*``:
+      recognized GitHub token prefixes, mapped to ``DEFAULT_ACTOR``.
+
+    Any other token value is rejected with HTTP 401 ``Bad credentials``.
+    """
     if not authorization or not authorization.strip():
         if required:
             raise GitHubAPIError(401, "Requires authentication")
@@ -70,11 +87,20 @@ def resolve_github_actor(authorization: str | None, *, required: bool) -> str:
         raise GitHubAPIError(401, "Bad credentials")
 
     token = parts[1].strip()
+    if any(ch.isspace() for ch in token):
+        raise GitHubAPIError(401, "Bad credentials")
+
     if token.startswith("actor:"):
-        actor = token.removeprefix("actor:").strip()
+        actor = token.removeprefix("actor:")
         if actor:
             return actor
-    return DEFAULT_ACTOR
+        raise GitHubAPIError(401, "Bad credentials")
+
+    for prefix in _VALID_TOKEN_PREFIXES:
+        if token.startswith(prefix) and len(token) > len(prefix):
+            return DEFAULT_ACTOR
+
+    raise GitHubAPIError(401, "Bad credentials")
 
 
 def build_link_header(
@@ -108,39 +134,194 @@ def build_link_header(
     return ", ".join(links) if links else None
 
 
+def _stable_user_id(login: str) -> int:
+    digest = hashlib.sha256(login.lower().encode("utf-8")).digest()
+    return int.from_bytes(digest[:4], "big") % 1_000_000_000 + 1
+
+
+def _node_id(prefix: str, numeric_id: int) -> str:
+    return base64.b64encode(f"{prefix}_{numeric_id}".encode("ascii")).decode("ascii")
+
+
+def _branch_sha(repo_full_name: str, branch: str) -> str:
+    return hashlib.sha1(f"ref {repo_full_name}:{branch}".encode()).hexdigest()
+
+
+def _reactions_obj(url: str) -> dict[str, Any]:
+    return {
+        "url": url,
+        "total_count": 0,
+        "+1": 0,
+        "-1": 0,
+        "laugh": 0,
+        "hooray": 0,
+        "confused": 0,
+        "heart": 0,
+        "rocket": 0,
+        "eyes": 0,
+    }
+
+
 def _user_obj(login: str) -> dict[str, Any]:
+    user_id = _stable_user_id(login)
+    encoded_login = quote(login, safe="")
+    api_base = f"https://api.github.com/users/{encoded_login}"
     return {
         "login": login,
+        "id": user_id,
+        "node_id": _node_id("U", user_id),
+        "avatar_url": f"https://avatars.githubusercontent.com/u/{user_id}?v=4",
+        "gravatar_id": "",
+        "url": api_base,
+        "html_url": f"https://github.com/{encoded_login}",
+        "followers_url": f"{api_base}/followers",
+        "following_url": f"{api_base}/following{{/other_user}}",
+        "gists_url": f"{api_base}/gists{{/gist_id}}",
+        "starred_url": f"{api_base}/starred{{/owner}}{{/repo}}",
+        "subscriptions_url": f"{api_base}/subscriptions",
+        "organizations_url": f"{api_base}/orgs",
+        "repos_url": f"{api_base}/repos",
+        "events_url": f"{api_base}/events{{/privacy}}",
+        "received_events_url": f"{api_base}/received_events",
         "type": "User",
-        "html_url": f"https://github.com/{login}",
+        "user_view_type": "public",
+        "site_admin": False,
     }
 
 
-def serialize_repo(row: sqlite3.Row) -> dict[str, Any]:
-    """Convert a github_repos row to GitHub REST Repository JSON."""
-    owner = str(row["owner"])
-    full_name = str(row["full_name"])
+def _build_repo_payload(
+    *,
+    repo_id: int,
+    owner: str,
+    name: str,
+    full_name: str,
+    description: str | None,
+    private: bool,
+    default_branch: str,
+    created_at: str,
+    updated_at: str,
+    open_issues_count: int = 0,
+) -> dict[str, Any]:
+    api_base = f"https://api.github.com/repos/{full_name}"
+    html_url = f"https://github.com/{full_name}"
     return {
-        "id": int(row["id"]),
-        "name": str(row["name"]),
+        "id": repo_id,
+        "node_id": _node_id("R", repo_id),
+        "name": name,
         "full_name": full_name,
-        "private": bool(row["private"]),
+        "private": private,
         "owner": _user_obj(owner),
-        "description": str(row["description"]),
-        "default_branch": str(row["default_branch"]),
-        "html_url": f"https://github.com/{full_name}",
-        "created_at": str(row["created_at"]),
-        "updated_at": str(row["updated_at"]),
+        "html_url": html_url,
+        "description": description if description else None,
+        "fork": False,
+        "url": api_base,
+        "archive_url": f"{api_base}/{{archive_format}}{{/ref}}",
+        "assignees_url": f"{api_base}/assignees{{/user}}",
+        "blobs_url": f"{api_base}/git/blobs{{/sha}}",
+        "branches_url": f"{api_base}/branches{{/branch}}",
+        "collaborators_url": f"{api_base}/collaborators{{/collaborator}}",
+        "comments_url": f"{api_base}/comments{{/number}}",
+        "commits_url": f"{api_base}/commits{{/sha}}",
+        "compare_url": f"{api_base}/compare/{{base}}...{{head}}",
+        "contents_url": f"{api_base}/contents/{{+path}}",
+        "contributors_url": f"{api_base}/contributors",
+        "deployments_url": f"{api_base}/deployments",
+        "downloads_url": f"{api_base}/downloads",
+        "events_url": f"{api_base}/events",
+        "forks_url": f"{api_base}/forks",
+        "git_commits_url": f"{api_base}/git/commits{{/sha}}",
+        "git_refs_url": f"{api_base}/git/refs{{/sha}}",
+        "git_tags_url": f"{api_base}/git/tags{{/sha}}",
+        "hooks_url": f"{api_base}/hooks",
+        "issue_comment_url": f"{api_base}/issues/comments{{/number}}",
+        "issue_events_url": f"{api_base}/issues/events{{/number}}",
+        "issues_url": f"{api_base}/issues{{/number}}",
+        "keys_url": f"{api_base}/keys{{/key_id}}",
+        "labels_url": f"{api_base}/labels{{/name}}",
+        "languages_url": f"{api_base}/languages",
+        "merges_url": f"{api_base}/merges",
+        "milestones_url": f"{api_base}/milestones{{/number}}",
+        "notifications_url": f"{api_base}/notifications{{?since,all,participating}}",
+        "pulls_url": f"{api_base}/pulls{{/number}}",
+        "releases_url": f"{api_base}/releases{{/id}}",
+        "stargazers_url": f"{api_base}/stargazers",
+        "statuses_url": f"{api_base}/statuses/{{sha}}",
+        "subscribers_url": f"{api_base}/subscribers",
+        "subscription_url": f"{api_base}/subscription",
+        "tags_url": f"{api_base}/tags",
+        "teams_url": f"{api_base}/teams",
+        "trees_url": f"{api_base}/git/trees{{/sha}}",
+        "created_at": created_at,
+        "updated_at": updated_at,
+        "pushed_at": updated_at,
+        "git_url": f"git://github.com/{full_name}.git",
+        "ssh_url": f"git@github.com:{full_name}.git",
+        "clone_url": f"{html_url}.git",
+        "svn_url": html_url,
+        "homepage": None,
+        "size": 0,
+        "stargazers_count": 0,
+        "watchers_count": 0,
+        "language": None,
+        "has_issues": True,
+        "has_projects": True,
+        "has_downloads": True,
+        "has_wiki": True,
+        "has_pages": False,
+        "forks_count": 0,
+        "mirror_url": None,
+        "archived": False,
+        "disabled": False,
+        "open_issues_count": open_issues_count,
+        "license": None,
+        "forks": 0,
+        "open_issues": open_issues_count,
+        "watchers": 0,
+        "default_branch": default_branch,
+        "visibility": "private" if private else "public",
     }
 
 
-def serialize_label(row: sqlite3.Row) -> dict[str, Any]:
+def serialize_repo(row: sqlite3.Row, *, open_issues_count: int = 0) -> dict[str, Any]:
+    """Convert a github_repos row to GitHub REST Repository JSON."""
+    raw_desc = row["description"]
+    desc = str(raw_desc) if raw_desc is not None and str(raw_desc) else None
+    return _build_repo_payload(
+        repo_id=int(row["id"]),
+        owner=str(row["owner"]),
+        name=str(row["name"]),
+        full_name=str(row["full_name"]),
+        description=desc,
+        private=bool(row["private"]),
+        default_branch=str(row["default_branch"]),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+        open_issues_count=open_issues_count,
+    )
+
+
+def serialize_label(row: sqlite3.Row, *, repo_full_name: str = "") -> dict[str, Any]:
     """Convert a github_labels row to GitHub REST Label JSON."""
+    label_id = int(row["id"])
+    name = str(row["name"])
+    encoded_name = quote(name, safe="")
+    raw_desc = row["description"]
+    description = str(raw_desc) if raw_desc is not None and str(raw_desc) else None
+    url = (
+        f"https://api.github.com/repos/{repo_full_name}/labels/{encoded_name}"
+        if repo_full_name
+        else f"https://api.github.com/labels/{encoded_name}"
+    )
     return {
-        "id": int(row["id"]),
-        "name": str(row["name"]),
+        "id": label_id,
+        "node_id": _node_id("LA", label_id),
+        "url": url,
+        "name": name,
+        "description": description,
         "color": str(row["color"]),
-        "description": str(row["description"]),
+        "default": False,
+        "archived_at": None,
+        "archived_by": None,
     }
 
 
@@ -149,16 +330,22 @@ def serialize_comment(
 ) -> dict[str, Any]:
     """Convert a github_issue_comments row to GitHub REST Comment JSON."""
     comment_id = int(row["id"])
+    comment_url = f"https://api.github.com/repos/{repo_full_name}/issues/comments/{comment_id}"
     return {
         "id": comment_id,
+        "node_id": _node_id("IC", comment_id),
+        "url": comment_url,
+        "html_url": (
+            f"https://github.com/{repo_full_name}/issues/{issue_number}#issuecomment-{comment_id}"
+        ),
+        "issue_url": f"https://api.github.com/repos/{repo_full_name}/issues/{issue_number}",
         "body": str(row["body"]),
         "user": _user_obj(str(row["author"])),
         "created_at": str(row["created_at"]),
         "updated_at": str(row["updated_at"]),
-        "issue_url": f"https://api.github.com/repos/{repo_full_name}/issues/{issue_number}",
-        "html_url": (
-            f"https://github.com/{repo_full_name}/issues/{issue_number}#issuecomment-{comment_id}"
-        ),
+        "author_association": "OWNER",
+        "performed_via_github_app": None,
+        "reactions": _reactions_obj(f"{comment_url}/reactions"),
     }
 
 
@@ -168,46 +355,225 @@ def serialize_issue(
     repo_full_name: str,
     labels: list[dict[str, Any]],
     comments_count: int,
+    pull_request: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Convert a github_issues row to GitHub REST Issue JSON."""
+    issue_id = int(row["id"])
     number = int(row["number"])
+    state = str(row["state"])
     assignee = row["assignee"]
-    return {
-        "id": int(row["id"]),
+    assignee_obj = _user_obj(str(assignee)) if assignee is not None else None
+    repo_url = f"https://api.github.com/repos/{repo_full_name}"
+    issue_url = f"{repo_url}/issues/{number}"
+    payload: dict[str, Any] = {
+        "id": issue_id,
+        "node_id": _node_id("I", issue_id),
+        "url": issue_url,
+        "repository_url": repo_url,
+        "labels_url": f"{issue_url}/labels{{/name}}",
+        "comments_url": f"{issue_url}/comments",
+        "events_url": f"{issue_url}/events",
+        "html_url": f"https://github.com/{repo_full_name}/issues/{number}",
         "number": number,
+        "state": state,
         "title": str(row["title"]),
         "body": str(row["body"]),
-        "state": str(row["state"]),
         "user": _user_obj(str(row["author"])),
-        "assignee": _user_obj(str(assignee)) if assignee is not None else None,
         "labels": labels,
+        "assignee": assignee_obj,
+        "assignees": [assignee_obj] if assignee_obj is not None else [],
+        "milestone": None,
+        "locked": False,
+        "active_lock_reason": None,
         "comments": comments_count,
+        "author_association": "OWNER",
         "created_at": str(row["created_at"]),
         "updated_at": str(row["updated_at"]),
         "closed_at": row["closed_at"],
-        "html_url": f"https://github.com/{repo_full_name}/issues/{number}",
+        "closed_by": None,
+        "state_reason": "completed" if state == "closed" else None,
+        "timeline_url": f"{issue_url}/timeline",
+        "performed_via_github_app": None,
+        "reactions": _reactions_obj(f"{issue_url}/reactions"),
+    }
+    if pull_request is not None:
+        payload["pull_request"] = pull_request
+    return payload
+
+
+def serialize_pr_as_issue(row: sqlite3.Row, *, repo_full_name: str) -> dict[str, Any]:
+    """Convert a github_pull_requests row into GitHub's /issues list item shape."""
+    pr_id = int(row["id"])
+    number = int(row["number"])
+    state = str(row["state"])
+    merged_at = row["merged_at"]
+    closed_at = (
+        merged_at if merged_at is not None else (row["updated_at"] if state == "closed" else None)
+    )
+    repo_url = f"https://api.github.com/repos/{repo_full_name}"
+    issue_url = f"{repo_url}/issues/{number}"
+    html_url = f"https://github.com/{repo_full_name}/pull/{number}"
+    return {
+        "id": pr_id,
+        "node_id": _node_id("PR", pr_id),
+        "url": issue_url,
+        "repository_url": repo_url,
+        "labels_url": f"{issue_url}/labels{{/name}}",
+        "comments_url": f"{issue_url}/comments",
+        "events_url": f"{issue_url}/events",
+        "html_url": html_url,
+        "number": number,
+        "state": state,
+        "title": str(row["title"]),
+        "body": str(row["body"]),
+        "user": _user_obj(str(row["author"])),
+        "labels": [],
+        "assignee": None,
+        "assignees": [],
+        "milestone": None,
+        "locked": False,
+        "active_lock_reason": None,
+        "comments": 0,
+        "author_association": "OWNER",
+        "created_at": str(row["created_at"]),
+        "updated_at": str(row["updated_at"]),
+        "closed_at": closed_at,
+        "closed_by": None,
+        "state_reason": None,
+        "draft": bool(row["draft"]),
+        "pull_request": {
+            "url": f"{repo_url}/pulls/{number}",
+            "html_url": html_url,
+            "diff_url": f"{html_url}.diff",
+            "patch_url": f"{html_url}.patch",
+            "merged_at": merged_at,
+        },
+        "timeline_url": f"{issue_url}/timeline",
+        "performed_via_github_app": None,
+        "reactions": _reactions_obj(f"{issue_url}/reactions"),
     }
 
 
-def serialize_pull_request(row: sqlite3.Row, *, repo_full_name: str) -> dict[str, Any]:
+def serialize_pull_request(
+    row: sqlite3.Row,
+    *,
+    repo_full_name: str,
+    repo_payload: dict[str, Any] | None = None,
+    comments_count: int = 0,
+    review_comments_count: int = 0,
+) -> dict[str, Any]:
     """Convert a github_pull_requests row to GitHub REST Pull Request JSON."""
+    pr_id = int(row["id"])
     number = int(row["number"])
+    state = str(row["state"])
+    draft = bool(row["draft"])
+    merged = bool(row["merged"])
+    merged_at = row["merged_at"]
+    updated_at = str(row["updated_at"])
+    closed_at = merged_at if merged_at is not None else (updated_at if state == "closed" else None)
+
+    owner, name = (
+        repo_full_name.split("/", 1) if "/" in repo_full_name else ("owner", repo_full_name)
+    )
+    repo_obj = (
+        repo_payload
+        if repo_payload is not None
+        else _build_repo_payload(
+            repo_id=int(row["repo_id"]),
+            owner=owner,
+            name=name,
+            full_name=repo_full_name,
+            description=None,
+            private=False,
+            default_branch=str(row["base_branch"]),
+            created_at=str(row["created_at"]),
+            updated_at=updated_at,
+        )
+    )
+    owner_obj = repo_obj["owner"]
+    head_ref = str(row["head_branch"])
+    base_ref = str(row["base_branch"])
+
+    repo_api = f"https://api.github.com/repos/{repo_full_name}"
+    pr_url = f"{repo_api}/pulls/{number}"
+    issue_url = f"{repo_api}/issues/{number}"
+    html_url = f"https://github.com/{repo_full_name}/pull/{number}"
+    head_sha = _branch_sha(repo_full_name, head_ref)
+    base_sha = _branch_sha(repo_full_name, base_ref)
+    comments_url = f"{issue_url}/comments"
+    review_comments_url = f"{pr_url}/comments"
+    review_comment_url = f"{repo_api}/pulls/comments{{/number}}"
+    commits_url = f"{pr_url}/commits"
+    statuses_url = f"{repo_api}/statuses/{head_sha}"
+
     return {
-        "id": int(row["id"]),
+        "url": pr_url,
+        "id": pr_id,
+        "node_id": _node_id("PR", pr_id),
+        "html_url": html_url,
+        "diff_url": f"{html_url}.diff",
+        "patch_url": f"{html_url}.patch",
+        "issue_url": issue_url,
+        "commits_url": commits_url,
+        "review_comments_url": review_comments_url,
+        "review_comment_url": review_comment_url,
+        "comments_url": comments_url,
+        "statuses_url": statuses_url,
         "number": number,
+        "state": state,
+        "locked": False,
         "title": str(row["title"]),
-        "body": str(row["body"]),
-        "state": str(row["state"]),
-        "draft": bool(row["draft"]),
-        "merged": bool(row["merged"]),
-        "merged_at": row["merged_at"],
-        "merge_commit_sha": row["merge_commit_sha"],
         "user": _user_obj(str(row["author"])),
-        "head": {"ref": str(row["head_branch"]), "label": f"{repo_full_name}:{row['head_branch']}"},
-        "base": {"ref": str(row["base_branch"]), "label": f"{repo_full_name}:{row['base_branch']}"},
+        "body": str(row["body"]),
+        "labels": [],
+        "milestone": None,
         "created_at": str(row["created_at"]),
-        "updated_at": str(row["updated_at"]),
-        "html_url": f"https://github.com/{repo_full_name}/pull/{number}",
+        "updated_at": updated_at,
+        "closed_at": closed_at,
+        "merged_at": merged_at,
+        "merge_commit_sha": row["merge_commit_sha"],
+        "assignee": None,
+        "assignees": [],
+        "requested_reviewers": [],
+        "requested_teams": [],
+        "head": {
+            "label": f"{owner}:{head_ref}",
+            "ref": head_ref,
+            "sha": head_sha,
+            "user": owner_obj,
+            "repo": repo_obj,
+        },
+        "base": {
+            "label": f"{owner}:{base_ref}",
+            "ref": base_ref,
+            "sha": base_sha,
+            "user": owner_obj,
+            "repo": repo_obj,
+        },
+        "_links": {
+            "self": {"href": pr_url},
+            "html": {"href": html_url},
+            "issue": {"href": issue_url},
+            "comments": {"href": comments_url},
+            "review_comments": {"href": review_comments_url},
+            "review_comment": {"href": review_comment_url},
+            "commits": {"href": commits_url},
+            "statuses": {"href": statuses_url},
+        },
+        "author_association": "OWNER",
+        "auto_merge": None,
+        "draft": draft,
+        "merged": merged,
+        "mergeable": True if state == "open" else None,
+        "mergeable_state": "draft" if draft else ("clean" if state == "open" else "unknown"),
+        "merged_by": None,
+        "comments": comments_count,
+        "review_comments": review_comments_count,
+        "maintainer_can_modify": False,
+        "commits": 1,
+        "additions": 0,
+        "deletions": 0,
+        "changed_files": 0,
     }
 
 
@@ -320,18 +686,34 @@ def serialize_pr_comment(
     }
 
 
-def serialize_review(row: sqlite3.Row, *, repo_full_name: str, pr_number: int) -> dict[str, Any]:
+def serialize_review(
+    row: sqlite3.Row,
+    *,
+    repo_full_name: str,
+    pr_number: int,
+    commit_id: str | None = None,
+) -> dict[str, Any]:
     """Convert a github_pr_reviews row to GitHub REST Pull Request Review JSON."""
     review_id = int(row["id"])
+    pull_request_url = f"https://api.github.com/repos/{repo_full_name}/pulls/{pr_number}"
+    html_url = f"https://github.com/{repo_full_name}/pull/{pr_number}#pullrequestreview-{review_id}"
     return {
         "id": review_id,
+        "node_id": _node_id("PRR", review_id),
         "user": _user_obj(str(row["author"])),
         "state": str(row["state"]),
         "body": str(row["body"]),
+        "commit_id": commit_id
+        if commit_id is not None
+        else _branch_sha(repo_full_name, f"pr-{pr_number}"),
+        "author_association": "OWNER",
         "submitted_at": str(row["submitted_at"]),
-        "html_url": (
-            f"https://github.com/{repo_full_name}/pull/{pr_number}#pullrequestreview-{review_id}"
-        ),
+        "pull_request_url": pull_request_url,
+        "html_url": html_url,
+        "_links": {
+            "html": {"href": html_url},
+            "pull_request": {"href": pull_request_url},
+        },
     }
 
 
@@ -350,6 +732,7 @@ __all__ = [
     "serialize_comment",
     "serialize_issue",
     "serialize_label",
+    "serialize_pr_as_issue",
     "serialize_pr_comment",
     "serialize_pull_request",
     "serialize_repo",
