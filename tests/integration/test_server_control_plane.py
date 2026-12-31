@@ -10,6 +10,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from veritwin.core.snapshot import SQLiteSnapshotStore
 from veritwin.server import ServerConfig, VeriTwinRuntime, create_app
 
 
@@ -170,3 +171,77 @@ async def test_control_plane_error_status_codes(server_env: ServerEnv) -> None:
 
     missing_checkout = await client.post("/_veritwin/branches/no-such-branch/checkout")
     assert missing_checkout.status_code == 404
+
+
+async def test_reopen_stale_sqlite_db_creates_missing_stripe_tables_without_reseeding(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "stale_state.db"
+    store_dir = tmp_path / "snapshots"
+    store = SQLiteSnapshotStore(db_path, store_dir)
+    try:
+        store.connection.execute(
+            """
+            CREATE TABLE stripe_customers (
+                id TEXT PRIMARY KEY,
+                email TEXT,
+                name TEXT,
+                description TEXT,
+                currency TEXT,
+                balance INTEGER NOT NULL DEFAULT 0,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created INTEGER NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        store.connection.execute(
+            "INSERT INTO stripe_customers "
+            "(id, email, name, description, currency, balance, metadata_json, created, deleted) "
+            "VALUES ('cus_existing', 'old@acme.dev', 'Existing', NULL, 'usd', 0, '{}', 1700, 0)"
+        )
+        store.connection.commit()
+        store.snapshot(label="initial")
+    finally:
+        store.close()
+
+    config = ServerConfig(
+        db_path=db_path,
+        store_dir=store_dir,
+        twins=("stripe",),
+        use_default_seeds=True,
+    )
+    app = create_app(config=config)
+    headers = {"Authorization": "Bearer sk_test_stale_001"}
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # Existing rows must prevent default re-seeding while missing tables are created.
+        cus_list = await client.get("/stripe/v1/customers", headers=headers)
+        assert cus_list.status_code == 200
+        assert [c["id"] for c in cus_list.json()["data"]] == ["cus_existing"]
+
+        prod_resp = await client.post(
+            "/stripe/v1/products",
+            data={"name": "Migrated Product"},
+            headers=headers,
+        )
+        assert prod_resp.status_code == 200
+
+        pm_missing = await client.get("/stripe/v1/payment_methods/pm_missing", headers=headers)
+        assert pm_missing.status_code == 404
+
+        # Resetting to the saved older "initial" snapshot blob must re-apply missing schemas.
+        reset_resp = await client.post("/_veritwin/reset")
+        assert reset_resp.status_code == 200
+
+        pm_after_reset = await client.get("/stripe/v1/payment_methods/pm_missing", headers=headers)
+        assert pm_after_reset.status_code == 404
+
+        prod_after_reset = await client.post(
+            "/stripe/v1/products",
+            data={"name": "Post-Reset Product"},
+            headers=headers,
+        )
+        assert prod_after_reset.status_code == 200

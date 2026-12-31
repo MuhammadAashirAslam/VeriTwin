@@ -56,8 +56,14 @@ from veritwin.core.webhooks import (
 
 
 def _twin_has_existing_rows(conn: sqlite3.Connection, twin: BaseTwin) -> bool:
-    """Return True if any table owned by ``twin`` already contains at least one row."""
+    """Return True if any existing table owned by ``twin`` already contains at least one row."""
     for table in twin.meta.tables:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+            (table,),
+        ).fetchone()
+        if exists is None:
+            continue
         quoted = '"' + table.replace('"', '""') + '"'
         row = conn.execute(f"SELECT 1 FROM {quoted} LIMIT 1").fetchone()
         if row is not None:
@@ -263,9 +269,16 @@ class VeriTwinRuntime:
         """Map mounted URL prefixes (e.g. '/stripe') to twin names."""
         return {twin.meta.mount_prefix: name for name, twin in self.active_twins.items()}
 
+    def ensure_twin_schemas(self) -> None:
+        """Re-apply idempotent DDL for all active twins after restoring an older snapshot."""
+        for twin in self.active_twins.values():
+            twin.initialize(self.store.connection, None)
+
     def reset(self) -> float:
         """Restore the live database to the initial baseline snapshot."""
-        return self.store.restore(self.baseline_snapshot_id)
+        latency_ms = self.store.restore(self.baseline_snapshot_id)
+        self.ensure_twin_schemas()
+        return latency_ms
 
     def close(self) -> None:
         """Close underlying SQLite resources."""
@@ -532,6 +545,7 @@ def create_app(
             latency_ms = active_runtime.store.restore(snapshot_id)
         except SnapshotNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        active_runtime.ensure_twin_schemas()
         return {"snapshot_id": snapshot_id, "latency_ms": round(latency_ms, 3)}
 
     @app.post("/_veritwin/reset", tags=["control"])
@@ -596,6 +610,7 @@ def create_app(
             latency_ms = active_runtime.store.checkout_branch(name)
         except BranchNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        active_runtime.ensure_twin_schemas()
         return {
             "active_branch": active_runtime.store.current_branch,
             "snapshot_id": active_runtime.store.current_snapshot_id,
