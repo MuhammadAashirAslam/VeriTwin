@@ -570,3 +570,80 @@ async def test_github_pr_review_self_and_body_rules(github_env: GitHubClientEnv)
     )
     assert blank_approve.status_code == 200
     assert blank_approve.json()["state"] == "APPROVED"
+
+
+async def test_github_pr_accessible_via_issue_endpoints(github_env: GitHubClientEnv) -> None:
+    client = github_env.client
+    auth = {"Authorization": "Bearer actor:maintainer"}
+
+    pr = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "PR via issue API", "body": "Initial PR body", "head": "feat/x"},
+        headers=auth,
+    )
+    assert pr.status_code == 201
+    pr_num = pr.json()["number"]
+
+    as_issue = await client.get(f"/github/repos/acme/support/issues/{pr_num}")
+    assert as_issue.status_code == 200
+    assert as_issue.json()["title"] == "PR via issue API"
+    assert as_issue.json()["state"] == "open"
+    assert "pull_request" in as_issue.json()
+
+    patched = await client.patch(
+        f"/github/repos/acme/support/issues/{pr_num}",
+        json={"title": "Renamed via PATCH /issues", "state": "closed"},
+        headers=auth,
+    )
+    assert patched.status_code == 200
+    assert patched.json()["title"] == "Renamed via PATCH /issues"
+    assert patched.json()["state"] == "closed"
+    assert "pull_request" in patched.json()
+
+    pr_check = await client.get(f"/github/repos/acme/support/pulls/{pr_num}")
+    assert pr_check.status_code == 200
+    assert pr_check.json()["title"] == "Renamed via PATCH /issues"
+    assert pr_check.json()["state"] == "closed"
+
+    post_updated = await client.post(
+        f"/github/repos/acme/support/issues/{pr_num}",
+        json={"body": "Updated via POST /issues", "state": "open"},
+        headers=auth,
+    )
+    assert post_updated.status_code == 200
+    assert post_updated.json()["body"] == "Updated via POST /issues"
+    assert post_updated.json()["state"] == "open"
+    assert 'rel="deprecation"' in post_updated.headers["Link"]
+
+    labels = await client.get(f"/github/repos/acme/support/issues/{pr_num}/labels")
+    assert labels.status_code == 200
+    assert labels.json() == []
+
+    comments = await client.get(f"/github/repos/acme/support/issues/{pr_num}/comments")
+    assert comments.status_code == 200
+    assert comments.json() == []
+
+    merged = await client.put(f"/github/repos/acme/support/pulls/{pr_num}/merge", headers=auth)
+    assert merged.status_code == 200
+
+    reopen_merged = await client.patch(
+        f"/github/repos/acme/support/issues/{pr_num}",
+        json={"state": "open"},
+        headers=auth,
+    )
+    assert reopen_merged.status_code == 422
+
+    # Missing issue/PR numbers still return 404 everywhere.
+    for path in (
+        "/github/repos/acme/support/issues/999999",
+        "/github/repos/acme/support/issues/999999/labels",
+        "/github/repos/acme/support/issues/999999/comments",
+    ):
+        missing = await client.get(path)
+        assert missing.status_code == 404, path
+    missing_patch = await client.patch(
+        "/github/repos/acme/support/issues/999999",
+        json={"title": "nope"},
+        headers=auth,
+    )
+    assert missing_patch.status_code == 404

@@ -408,7 +408,13 @@ def serialize_issue(
     return payload
 
 
-def serialize_pr_as_issue(row: sqlite3.Row, *, repo_full_name: str) -> dict[str, Any]:
+def serialize_pr_as_issue(
+    row: sqlite3.Row,
+    *,
+    repo_full_name: str,
+    labels: list[dict[str, Any]] | None = None,
+    comments_count: int = 0,
+) -> dict[str, Any]:
     """Convert a github_pull_requests row into GitHub's /issues list item shape."""
     pr_id = int(row["id"])
     number = int(row["number"])
@@ -434,13 +440,13 @@ def serialize_pr_as_issue(row: sqlite3.Row, *, repo_full_name: str) -> dict[str,
         "title": str(row["title"]),
         "body": str(row["body"]),
         "user": _user_obj(str(row["author"])),
-        "labels": [],
+        "labels": labels if labels is not None else [],
         "assignee": None,
         "assignees": [],
         "milestone": None,
         "locked": False,
         "active_lock_reason": None,
-        "comments": 0,
+        "comments": comments_count,
         "author_association": "OWNER",
         "created_at": str(row["created_at"]),
         "updated_at": str(row["updated_at"]),

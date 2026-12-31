@@ -163,14 +163,87 @@ def _require_repo(
     return row
 
 
-def _require_issue(conn: sqlite3.Connection, repo_id: int, issue_number: int) -> sqlite3.Row:
-    row = conn.execute(
+def _find_issue(conn: sqlite3.Connection, repo_id: int, issue_number: int) -> sqlite3.Row | None:
+    return conn.execute(
         "SELECT * FROM github_issues WHERE repo_id = ? AND number = ?",
         (repo_id, issue_number),
     ).fetchone()
+
+
+def _find_pr(conn: sqlite3.Connection, repo_id: int, pull_number: int) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM github_pull_requests WHERE repo_id = ? AND number = ?",
+        (repo_id, pull_number),
+    ).fetchone()
+
+
+def _pr_summary_obj(repo_full_name: str, pr_row: sqlite3.Row) -> dict[str, Any]:
+    pr_num = int(pr_row["number"])
+    return {
+        "url": f"https://api.github.com/repos/{repo_full_name}/pulls/{pr_num}",
+        "html_url": f"https://github.com/{repo_full_name}/pull/{pr_num}",
+        "diff_url": f"https://github.com/{repo_full_name}/pull/{pr_num}.diff",
+        "patch_url": f"https://github.com/{repo_full_name}/pull/{pr_num}.patch",
+        "merged_at": pr_row["merged_at"],
+    }
+
+
+def _require_issue(conn: sqlite3.Connection, repo_id: int, issue_number: int) -> sqlite3.Row:
+    row = _find_issue(conn, repo_id, issue_number)
     if row is None:
         raise GitHubAPIError(404, "Not Found")
     return row
+
+
+def _serialize_issue_or_pr_row(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    issue_number: int,
+) -> dict[str, Any]:
+    repo_id = int(repo_row["id"])
+    repo_full_name = str(repo_row["full_name"])
+    issue_row = _find_issue(conn, repo_id, issue_number)
+    pr_row = _find_pr(conn, repo_id, issue_number)
+    if issue_row is not None:
+        payload = _serialize_issue_row(conn, issue_row, repo_full_name)
+        if pr_row is not None:
+            payload["pull_request"] = _pr_summary_obj(repo_full_name, pr_row)
+        return payload
+    if pr_row is not None:
+        return serialize_pr_as_issue(
+            pr_row,
+            repo_full_name=repo_full_name,
+            labels=[],
+            comments_count=0,
+        )
+    raise GitHubAPIError(404, "Not Found")
+
+
+def _update_pr_as_issue_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    pr_row: sqlite3.Row,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    if "assignee" in payload:
+        raw_assignee = payload["assignee"]
+        if raw_assignee is not None and not isinstance(raw_assignee, str):
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Issue", "field": "assignee", "code": "invalid"}],
+            )
+    if "labels" in payload:
+        _extract_label_names(payload["labels"], resource="Issue")
+    pull_number = int(pr_row["number"])
+    _update_pr_record(conn, repo_row, pull_number, payload)
+    updated_pr = _require_pr(conn, int(repo_row["id"]), pull_number)
+    return serialize_pr_as_issue(
+        updated_pr,
+        repo_full_name=str(repo_row["full_name"]),
+        labels=[],
+        comments_count=0,
+    )
 
 
 def _fetch_issue_labels(
@@ -411,7 +484,12 @@ def _update_issue_record(
     actor: str = DEFAULT_ACTOR,
 ) -> dict[str, Any]:
     repo_id = int(repo_row["id"])
-    row = _require_issue(conn, repo_id, issue_number)
+    row = _find_issue(conn, repo_id, issue_number)
+    if row is None:
+        pr_row = _find_pr(conn, repo_id, issue_number)
+        if pr_row is not None:
+            return _update_pr_as_issue_record(conn, repo_row, pr_row, payload)
+        raise GitHubAPIError(404, "Not Found")
     issue_id = int(row["id"])
 
     if "title" in payload:
@@ -1707,13 +1785,7 @@ class GitHubTwin(BaseTwin):
                 ).fetchall()
                 for pr_row in pr_rows:
                     pr_num = int(pr_row["number"])
-                    pr_summary = {
-                        "url": f"https://api.github.com/repos/{repo_full_name}/pulls/{pr_num}",
-                        "html_url": f"https://github.com/{repo_full_name}/pull/{pr_num}",
-                        "diff_url": f"https://github.com/{repo_full_name}/pull/{pr_num}.diff",
-                        "patch_url": f"https://github.com/{repo_full_name}/pull/{pr_num}.patch",
-                        "merged_at": pr_row["merged_at"],
-                    }
+                    pr_summary = _pr_summary_obj(repo_full_name, pr_row)
                     if pr_num in by_number:
                         by_number[pr_num]["pull_request"] = pr_summary
                     elif not required_labels:
@@ -1816,10 +1888,7 @@ class GitHubTwin(BaseTwin):
                 issue_num = _parse_int_path(issue_number, error_status=404)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
-                issue_row = _require_issue(conn, int(repo_row["id"]), issue_num)
-                return _json_response(
-                    _serialize_issue_row(conn, issue_row, str(repo_row["full_name"]))
-                )
+                return _json_response(_serialize_issue_or_pr_row(conn, repo_row, issue_num))
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
@@ -1876,7 +1945,12 @@ class GitHubTwin(BaseTwin):
                 issue_num = _parse_int_path(issue_number, error_status=404)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
-                issue_row = _require_issue(conn, int(repo_row["id"]), issue_num)
+                repo_id = int(repo_row["id"])
+                issue_row = _find_issue(conn, repo_id, issue_num)
+                if issue_row is None:
+                    if _find_pr(conn, repo_id, issue_num) is not None:
+                        return _json_response([])
+                    raise GitHubAPIError(404, "Not Found")
                 return _json_response(
                     _fetch_issue_labels(
                         conn,
@@ -1990,7 +2064,12 @@ class GitHubTwin(BaseTwin):
                 )
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
-                issue_row = _require_issue(conn, int(repo_row["id"]), issue_num)
+                repo_id = int(repo_row["id"])
+                issue_row = _find_issue(conn, repo_id, issue_num)
+                if issue_row is None:
+                    if _find_pr(conn, repo_id, issue_num) is not None:
+                        return _json_response([])
+                    raise GitHubAPIError(404, "Not Found")
                 rows = conn.execute(
                     "SELECT * FROM github_issue_comments WHERE issue_id = ? ORDER BY id ASC",
                     (int(issue_row["id"]),),
@@ -2421,8 +2500,7 @@ class GitHubTwin(BaseTwin):
 
         async def get_issue(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
             repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
-            issue_row = _require_issue(conn, int(repo_row["id"]), int(args["issue_number"]))
-            return _serialize_issue_row(conn, issue_row, str(repo_row["full_name"]))
+            return _serialize_issue_or_pr_row(conn, repo_row, int(args["issue_number"]))
 
         async def create_issue(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
             repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
@@ -2458,7 +2536,12 @@ class GitHubTwin(BaseTwin):
         ) -> dict[str, Any]:
             repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
             issue_number = int(args["issue_number"])
-            issue_row = _require_issue(conn, int(repo_row["id"]), issue_number)
+            repo_id = int(repo_row["id"])
+            issue_row = _find_issue(conn, repo_id, issue_number)
+            if issue_row is None:
+                if _find_pr(conn, repo_id, issue_number) is not None:
+                    return {"comments": []}
+                raise GitHubAPIError(404, "Not Found")
             rows = conn.execute(
                 "SELECT * FROM github_issue_comments WHERE issue_id = ? ORDER BY id ASC",
                 (int(issue_row["id"]),),
