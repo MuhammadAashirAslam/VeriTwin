@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import sys
 import webbrowser
 from pathlib import Path
@@ -52,6 +53,19 @@ _DEFAULT_DB = Path(".veritwin/state.db")
 _DEFAULT_STORE = Path(".veritwin/snapshots")
 
 
+def _clear_state_paths(db: Path, store: Path) -> None:
+    """Remove persisted SQLite DB files (including WAL/SHM) and snapshot store."""
+    for target in (
+        db,
+        db.with_name(f"{db.name}-wal"),
+        db.with_name(f"{db.name}-shm"),
+    ):
+        if target.exists():
+            target.unlink()
+    if store.exists():
+        shutil.rmtree(store)
+
+
 def _build_demo_scenario_path() -> Path:
     here = Path(__file__).resolve()
     candidates = [Path.cwd() / "scenarios" / "demo_refund_cap.yaml"]
@@ -88,11 +102,20 @@ def up_cmd(
         bool,
         typer.Option("--auto-snapshot", help="Capture before/after snapshots on mutations."),
     ] = False,
+    fresh: Annotated[
+        bool,
+        typer.Option(
+            "--fresh",
+            help="Delete existing local DB and snapshot store before starting.",
+        ),
+    ] = False,
 ) -> None:
     """Start the unified VeriTwin REST, MCP, and control-plane server."""
     if elicitation not in {"auto", "require"}:
         typer.echo("Error: --elicitation must be 'auto' or 'require'.", err=True)
         raise typer.Exit(code=2)
+    if fresh:
+        _clear_state_paths(db, store)
     mode: ElicitationMode = "require" if elicitation == "require" else "auto"
     config = ServerConfig(
         db_path=db,
@@ -377,6 +400,13 @@ def ui_cmd(
         bool,
         typer.Option("--open/--no-open", help="Open the Inspector UI in a web browser."),
     ] = False,
+    fresh: Annotated[
+        bool,
+        typer.Option(
+            "--fresh",
+            help="Delete existing local DB and snapshot store before starting.",
+        ),
+    ] = False,
 ) -> None:
     """Start VeriTwin with live inspector endpoints and print the local UI URL."""
     url = f"http://{host}:{port}/ui"
@@ -391,6 +421,7 @@ def ui_cmd(
         seed=True,
         elicitation="auto",
         auto_snapshot=True,
+        fresh=fresh,
     )
 
 

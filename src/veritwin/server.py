@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -52,6 +53,16 @@ from veritwin.core.webhooks import (
     WebhookMiddleware,
     WebhookSubscription,
 )
+
+
+def _twin_has_existing_rows(conn: sqlite3.Connection, twin: BaseTwin) -> bool:
+    """Return True if any table owned by ``twin`` already contains at least one row."""
+    for table in twin.meta.tables:
+        quoted = '"' + table.replace('"', '""') + '"'
+        row = conn.execute(f"SELECT 1 FROM {quoted} LIMIT 1").fetchone()
+        if row is not None:
+            return True
+    return False
 
 
 def _load_default_seed(twin_name: str) -> dict[str, Any] | None:
@@ -144,13 +155,28 @@ class VeriTwinRuntime:
         try:
             for name in selected_names:
                 twin = self.registry.get(name)
-                fixture = explicit_seeds.get(name)
-                if fixture is None and config.use_default_seeds:
+                twin.initialize(self.store.connection, None)
+                if name in explicit_seeds:
+                    twin.seed(self.store.connection, explicit_seeds[name])
+                    self.store.connection.commit()
+                elif config.use_default_seeds and not _twin_has_existing_rows(
+                    self.store.connection, twin
+                ):
                     fixture = _load_default_seed(name)
-                twin.initialize(self.store.connection, fixture)
+                    if fixture is not None:
+                        twin.seed(self.store.connection, fixture)
+                        self.store.connection.commit()
                 self.active_twins[name] = twin
 
-            baseline = self.store.snapshot(label="initial")
+            existing_initial = next(
+                (s for s in self.store.list_snapshots() if s.label == "initial"),
+                None,
+            )
+            baseline = (
+                existing_initial
+                if existing_initial is not None
+                else self.store.snapshot(label="initial")
+            )
             self.baseline_snapshot_id = baseline.snapshot_id
             self.chaos_engine = ChaosEngine(config.chaos_rules)
             self.journal = EventJournal()

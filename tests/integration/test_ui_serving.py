@@ -271,3 +271,48 @@ def test_server_module_imports_cleanly_in_fresh_interpreter() -> None:
         check=False,
     )
     assert proc.returncode == 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}"
+
+
+def test_runtime_restart_reuses_existing_seeded_db_and_fresh_flag(tmp_path: Path) -> None:
+    db_path = tmp_path / "state.db"
+    store_dir = tmp_path / "snapshots"
+    config = ServerConfig(
+        db_path=db_path,
+        store_dir=store_dir,
+        use_default_seeds=True,
+    )
+
+    with VeriTwinRuntime(config) as r1:
+        baseline_1 = r1.baseline_snapshot_id
+        r1.store.connection.execute(
+            "INSERT INTO stripe_customers "
+            "(id, email, name, balance, metadata_json, created, deleted) "
+            "VALUES (?, ?, ?, 0, '{}', 1764009999, 0)",
+            ("cus_restart_check", "restart@example.com", "Restart User"),
+        )
+        r1.store.connection.commit()
+
+    # Reopening the same populated DB must not fail with UNIQUE constraint IntegrityError.
+    with VeriTwinRuntime(config) as r2:
+        assert r2.baseline_snapshot_id == baseline_1
+        initial_snaps = [s for s in r2.store.list_snapshots() if s.label == "initial"]
+        assert len(initial_snaps) == 1
+        persisted = r2.store.connection.execute(
+            "SELECT id FROM stripe_customers WHERE id = ?",
+            ("cus_restart_check",),
+        ).fetchone()
+        assert persisted is not None
+        r2.reset()
+        after_reset = r2.store.connection.execute(
+            "SELECT id FROM stripe_customers WHERE id = ?",
+            ("cus_restart_check",),
+        ).fetchone()
+        assert after_reset is None
+
+    # _clear_state_paths wipes the DB and snapshot store so a fresh runtime starts clean.
+    cli._clear_state_paths(db_path, store_dir)
+    assert not db_path.exists()
+    assert not store_dir.exists()
+    with VeriTwinRuntime(config) as r3:
+        assert r3.baseline_snapshot_id
+        assert len([s for s in r3.store.list_snapshots() if s.label == "initial"]) == 1
