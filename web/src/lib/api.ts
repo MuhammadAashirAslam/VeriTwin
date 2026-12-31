@@ -3,6 +3,8 @@ import type {
   ChaosRule,
   ChaosRulesResponse,
   CheckoutBranchResponse,
+  CoverageResponse,
+  CreateWebhookRequest,
   EventsResponse,
   HealthResponse,
   RestoreResponse,
@@ -10,7 +12,10 @@ import type {
   SnapshotInfo,
   SnapshotsResponse,
   StateDiffResponse,
+  StubHitsResponse,
   TwinsResponse,
+  WebhookSubscription,
+  WebhooksResponse,
 } from "@/types/api";
 
 export class ApiError extends Error {
@@ -143,5 +148,45 @@ export const veritwinApi = {
 
   getScenarios(): Promise<ScenariosResponse> {
     return requestJson<ScenariosResponse>("/_veritwin/scenarios");
+  },
+
+  getWebhooks(): Promise<WebhooksResponse> {
+    return requestJson<WebhooksResponse>("/_veritwin/webhooks");
+  },
+
+  createWebhook(payload: CreateWebhookRequest): Promise<WebhookSubscription> {
+    return requestJson<WebhookSubscription>("/_veritwin/webhooks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteWebhook(webhookId: string): Promise<{ deleted: string }> {
+    return requestJson<{ deleted: string }>(
+      `/_veritwin/webhooks/${encodeURIComponent(webhookId)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  clearWebhookDeliveries(): Promise<{ cleared: boolean }> {
+    return requestJson<{ cleared: boolean }>("/_veritwin/webhooks/deliveries", {
+      method: "DELETE",
+    });
+  },
+
+  getCoverage(service?: string): Promise<CoverageResponse> {
+    const qs = service ? `?service=${encodeURIComponent(service)}` : "";
+    return requestJson<CoverageResponse>(`/_veritwin/coverage${qs}`);
+  },
+
+  getStubHits(service?: string): Promise<StubHitsResponse> {
+    const qs = service ? `?service=${encodeURIComponent(service)}` : "";
+    return requestJson<StubHitsResponse>(`/_veritwin/stub-hits${qs}`);
+  },
+
+  clearStubHits(): Promise<{ cleared: boolean }> {
+    return requestJson<{ cleared: boolean }>("/_veritwin/stub-hits", {
+      method: "DELETE",
+    });
   },
 };

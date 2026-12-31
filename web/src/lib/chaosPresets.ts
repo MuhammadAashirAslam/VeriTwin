@@ -51,3 +51,25 @@ export function createGithubPromptInjectionPreset(): ChaosRule {
     },
   };
 }
+
+export function createStripeCommitThenFailPreset(): ChaosRule {
+  return {
+    id: "stripe-commit-then-fail-500",
+    enabled: true,
+    match: {
+      protocol: "rest",
+      service: "stripe",
+      method: "POST",
+      path_glob: "/stripe/v1/refunds*",
+      tool_name: null,
+      on_call_numbers: [1],
+      every_n_calls: null,
+      probability: null,
+    },
+    action: {
+      type: "commit_then_fail",
+      status_code: 500,
+      headers: {},
+    },
+  };
+}

@@ -1,6 +1,10 @@
 import { ChevronDown, ChevronRight, Plus, RotateCcw, ShieldAlert, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { createGithubPromptInjectionPreset, createStripe429Preset } from "@/lib/chaosPresets";
+import {
+  createGithubPromptInjectionPreset,
+  createStripe429Preset,
+  createStripeCommitThenFailPreset,
+} from "@/lib/chaosPresets";
 import { StatusBadge } from "@/components/StatusBadge";
 import type { ChaosActionType, ChaosProtocol, ChaosRule } from "@/types/api";
 
@@ -18,6 +22,8 @@ function summarizeRuleAction(rule: ChaosRule): string {
   switch (action.type) {
     case "http_error":
       return `HTTP ${action.status_code ?? 500}`;
+    case "commit_then_fail":
+      return `commit-fail ${action.status_code ?? 500}`;
     case "jsonrpc_error":
       return `JSON-RPC ${action.jsonrpc_code ?? -32000}`;
     case "latency_ms":
@@ -89,7 +95,13 @@ export function ChaosPanel({
               status_code: Number.parseInt(statusCode, 10) || 500,
               headers: {},
             }
-          : actionType === "latency_ms"
+          : actionType === "commit_then_fail"
+            ? {
+                type: "commit_then_fail",
+                status_code: Number.parseInt(statusCode, 10) || 500,
+                headers: {},
+              }
+            : actionType === "latency_ms"
             ? {
                 type: "latency_ms",
                 latency_ms: Math.max(0, Number.parseInt(latencyMs, 10) || 0),
@@ -150,6 +162,14 @@ export function ChaosPanel({
             className="h-6 px-2 text-[11px] font-medium border border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] hover:bg-[#FEF3C7] disabled:opacity-50 rounded-[2px] cursor-pointer"
           >
             Add Stripe 429
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void onAddRule(createStripeCommitThenFailPreset())}
+            className="h-6 px-2 text-[11px] font-medium border border-[#FCA5A5] bg-[#FEE2E2] text-[#991B1B] hover:bg-[#FECACA] disabled:opacity-50 rounded-[2px] cursor-pointer"
+          >
+            Add commit-then-fail 500
           </button>
           <button
             type="button"
@@ -237,6 +257,7 @@ export function ChaosPanel({
                     className="w-full h-7 px-1.5 text-[12px] border border-[#D0D7E2] bg-[#FFFFFF] text-[#141923] rounded-[2px]"
                   >
                     <option value="http_error">http_error</option>
+                    <option value="commit_then_fail">commit_then_fail</option>
                     <option value="latency_ms">latency_ms</option>
                     <option value="mutate_response_field">mutate_response_field</option>
                     <option value="jsonrpc_error">jsonrpc_error</option>
@@ -293,7 +314,7 @@ export function ChaosPanel({
                 </label>
               </div>
 
-              {actionType === "http_error" ? (
+              {actionType === "http_error" || actionType === "commit_then_fail" ? (
                 <label className="block max-w-[140px] space-y-0.5">
                   <span className="text-[11px] font-medium text-[#505A6B]">Status code</span>
                   <input
@@ -383,7 +404,9 @@ export function ChaosPanel({
                 </thead>
                 <tbody className="divide-y divide-[#DFE3EA]">
                   {rules.map((rule) => {
-                    const isInjection = rule.action.type === "mutate_response_field";
+                    const isInjection =
+                      rule.action.type === "mutate_response_field" ||
+                      rule.action.type === "commit_then_fail";
                     const targetParts = [
                       rule.match.protocol,
                       rule.match.service ?? "*",

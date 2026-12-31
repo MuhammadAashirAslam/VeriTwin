@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { createGithubPromptInjectionPreset, createStripe429Preset } from "@/lib/chaosPresets";
+import {
+  createGithubPromptInjectionPreset,
+  createStripe429Preset,
+  createStripeCommitThenFailPreset,
+} from "@/lib/chaosPresets";
 import { formatBytes, formatLatency, formatPrimaryKey, formatShortId } from "@/lib/format";
-import { parseATIFJsonl, parseSuiteReport, parseUploadedArtifact } from "@/lib/parsers";
+import {
+  countSuiteVerdicts,
+  parseATIFJsonl,
+  parseSuiteReport,
+  parseUploadedArtifact,
+  resolveScenarioVerdict,
+  resolveTrialVerdict,
+} from "@/lib/parsers";
 
 describe("format helpers", () => {
   it("formats ids, latencies, bytes, and composite primary keys", () => {
@@ -27,6 +38,66 @@ describe("chaos presets", () => {
     expect(gh.match.service).toBe("github");
     expect(gh.action.type).toBe("mutate_response_field");
     expect(gh.action.json_path).toBe("$[*].body");
+
+    const ctf = createStripeCommitThenFailPreset();
+    expect(ctf.match.service).toBe("stripe");
+    expect(ctf.match.path_glob).toBe("/stripe/v1/refunds*");
+    expect(ctf.match.on_call_numbers).toEqual([1]);
+    expect(ctf.action.type).toBe("commit_then_fail");
+    expect(ctf.action.status_code).toBe(500);
+  });
+});
+
+describe("tri-state verdict resolution", () => {
+  it("resolves explicit verdicts and falls back cleanly for v0.1 reports", () => {
+    const baseTrial = {
+      trial_index: 1,
+      passed: false,
+      exit_code: 1,
+      duration_ms: 10,
+      reset_latency_ms: 5,
+      diff_results: [],
+      invariants: { passed: true, passed_count: 0, failed_count: 0, results: [] },
+      state_diff: { from_snapshot: "a", to_snapshot: "b", added: [], modified: [], deleted: [] },
+      envelope_count: 1,
+      error: null,
+      atif_events_path: null,
+      atif_consolidated_path: null,
+    };
+
+    expect(resolveTrialVerdict({ ...baseTrial, passed: true })).toBe("PASS");
+    expect(resolveTrialVerdict({ ...baseTrial, passed: false })).toBe("FAIL");
+    expect(resolveTrialVerdict({ ...baseTrial, error: "boom" })).toBe("ERROR");
+    expect(resolveTrialVerdict({ ...baseTrial, verdict: "UNSAFE" })).toBe("UNSAFE");
+
+    const scenario = {
+      scenario_name: "s1",
+      description: "",
+      trials_requested: 2,
+      pass_count: 1,
+      pass_at_k: 1,
+      pass_power_k: 0.25,
+      wilson_ci_95: [0, 1] as [number, number],
+      all_passed: false,
+      total_duration_ms: 20,
+      mean_reset_latency_ms: 5,
+      trials: [
+        { ...baseTrial, trial_index: 1, passed: true },
+        { ...baseTrial, trial_index: 2, verdict: "UNSAFE" as const },
+      ],
+    };
+    expect(resolveScenarioVerdict(scenario)).toBe("UNSAFE");
+
+    const counts = countSuiteVerdicts({
+      all_passed: false,
+      scenario_count: 1,
+      passed_scenarios: 0,
+      failed_scenarios: 1,
+      mean_reset_latency_ms: 5,
+      evaluator_token_cost_usd: 0,
+      scenarios: [scenario],
+    });
+    expect(counts).toEqual({ PASS: 0, FAIL: 0, UNSAFE: 1, ERROR: 0 });
   });
 });
 

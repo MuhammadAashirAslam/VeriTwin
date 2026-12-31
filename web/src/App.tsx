@@ -5,30 +5,38 @@ import { Sidebar } from "@/components/Sidebar";
 import { StateDiffView } from "@/components/StateDiffView";
 import { TimelineView } from "@/components/TimelineView";
 import { TopBar } from "@/components/TopBar";
+import { WebhooksFidelityView } from "@/components/WebhooksFidelityView";
 import { ApiError, veritwinApi } from "@/lib/api";
 import { connectEventStream, type WsConnectionState } from "@/lib/ws";
 import type {
   BoundaryEnvelope,
   BranchInfo,
   ChaosRule,
+  CoverageEntry,
+  CreateWebhookRequest,
   HealthResponse,
   InspectorView,
   ScenarioSummary,
   SnapshotInfo,
   StateDiffResponse,
+  StubHitsResponse,
   TwinInfo,
+  WebhookDeliveryRecord,
+  WebhookSubscription,
 } from "@/types/api";
 
 const VIEW_PATHS: Record<InspectorView, string> = {
   live: "/ui/",
   diff: "/ui/diff",
   timeline: "/ui/timeline",
+  fidelity: "/ui/fidelity",
 };
 
 function viewFromPathname(pathname: string): InspectorView {
   const clean = pathname.replace(/\/+$/, "");
   if (clean.endsWith("/diff")) return "diff";
   if (clean.endsWith("/timeline")) return "timeline";
+  if (clean.endsWith("/fidelity")) return "fidelity";
   return "live";
 }
 
@@ -57,6 +65,13 @@ export function App() {
   const [chaosRules, setChaosRules] = useState<ChaosRule[]>([]);
   const [scenarios, setScenarios] = useState<ScenarioSummary[]>([]);
   const [scenariosUnavailable, setScenariosUnavailable] = useState(false);
+
+  const [webhookSubscriptions, setWebhookSubscriptions] = useState<WebhookSubscription[]>([]);
+  const [webhookDeliveries, setWebhookDeliveries] = useState<WebhookDeliveryRecord[]>([]);
+  const [webhooksUnavailable, setWebhooksUnavailable] = useState(false);
+  const [coverage, setCoverage] = useState<Record<string, CoverageEntry>>({});
+  const [stubHits, setStubHits] = useState<StubHitsResponse | null>(null);
+  const [fidelityUnavailable, setFidelityUnavailable] = useState(false);
 
   const [fromSnapshot, setFromSnapshot] = useState<string>("");
   const [toSnapshot, setToSnapshot] = useState<string>("");
@@ -130,6 +145,27 @@ export function App() {
         } else {
           setScenariosUnavailable(true);
         }
+      }
+
+      try {
+        const webhooksRes = await veritwinApi.getWebhooks();
+        setWebhookSubscriptions(webhooksRes.subscriptions);
+        setWebhookDeliveries(webhooksRes.deliveries);
+        setWebhooksUnavailable(false);
+      } catch {
+        setWebhooksUnavailable(true);
+      }
+
+      try {
+        const [covRes, stubRes] = await Promise.all([
+          veritwinApi.getCoverage(),
+          veritwinApi.getStubHits(),
+        ]);
+        setCoverage(covRes.coverage);
+        setStubHits(stubRes);
+        setFidelityUnavailable(false);
+      } catch {
+        setFidelityUnavailable(true);
       }
 
       setErrorMessage(null);
@@ -286,6 +322,68 @@ export function App() {
     }
   };
 
+  const handleCreateWebhook = async (
+    payload: CreateWebhookRequest,
+  ): Promise<WebhookSubscription | null> => {
+    setBusyAction("webhooks");
+    try {
+      const created = await veritwinApi.createWebhook(payload);
+      const updated = await veritwinApi.getWebhooks();
+      setWebhookSubscriptions(updated.subscriptions);
+      setWebhookDeliveries(updated.deliveries);
+      setErrorMessage(null);
+      return created;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to create webhook.";
+      setErrorMessage(message);
+      throw err;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeleteWebhook = async (webhookId: string) => {
+    setBusyAction("webhooks");
+    try {
+      await veritwinApi.deleteWebhook(webhookId);
+      const updated = await veritwinApi.getWebhooks();
+      setWebhookSubscriptions(updated.subscriptions);
+      setWebhookDeliveries(updated.deliveries);
+      setErrorMessage(null);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to delete webhook.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClearWebhookDeliveries = async () => {
+    setBusyAction("webhooks");
+    try {
+      await veritwinApi.clearWebhookDeliveries();
+      setWebhookDeliveries([]);
+      setErrorMessage(null);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to clear delivery log.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClearStubHits = async () => {
+    setBusyAction("fidelity");
+    try {
+      await veritwinApi.clearStubHits();
+      const updated = await veritwinApi.getStubHits();
+      setStubHits(updated);
+      setErrorMessage(null);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to clear stub telemetry.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleOpenDiff = (beforeId: string, afterId: string) => {
     initializedDiffSelection.current = true;
     setFromSnapshot(beforeId);
@@ -421,12 +519,27 @@ export function App() {
                 onCheckoutBranch={handleCheckoutBranch}
                 onRestoreSnapshot={handleRestoreSnapshot}
               />
-            ) : (
+            ) : activeView === "timeline" ? (
               <TimelineView
                 events={events}
                 scenarios={scenarios}
                 scenariosUnavailable={scenariosUnavailable}
                 onOpenDiff={handleOpenDiff}
+              />
+            ) : (
+              <WebhooksFidelityView
+                twins={twinNames}
+                subscriptions={webhookSubscriptions}
+                deliveries={webhookDeliveries}
+                coverage={coverage}
+                stubHits={stubHits}
+                webhooksUnavailable={webhooksUnavailable}
+                fidelityUnavailable={fidelityUnavailable}
+                busy={busyAction !== null}
+                onCreateWebhook={handleCreateWebhook}
+                onDeleteWebhook={handleDeleteWebhook}
+                onClearDeliveries={handleClearWebhookDeliveries}
+                onClearStubHits={handleClearStubHits}
               />
             )}
           </div>

@@ -1,4 +1,4 @@
-export type InspectorView = "live" | "diff" | "timeline";
+export type InspectorView = "live" | "diff" | "timeline" | "fidelity";
 
 export interface HealthResponse {
   status: string;
@@ -79,6 +79,7 @@ export interface StateDiffResponse {
 export type ChaosProtocol = "rest" | "mcp" | "any";
 export type ChaosActionType =
   | "http_error"
+  | "commit_then_fail"
   | "jsonrpc_error"
   | "latency_ms"
   | "truncate_bytes"
@@ -170,6 +171,8 @@ export interface ScenariosResponse {
 
 /* ---------- Suite Report (veritwin test --format json) ---------- */
 
+export type Verdict = "PASS" | "FAIL" | "UNSAFE" | "ERROR";
+
 export interface DiffAssertionResult {
   name: string;
   category: "added" | "modified" | "deleted";
@@ -202,6 +205,7 @@ export interface InvariantReport {
 export interface TrialReport {
   trial_index: number;
   passed: boolean;
+  verdict?: Verdict;
   exit_code: number;
   duration_ms: number;
   reset_latency_ms: number;
@@ -217,6 +221,7 @@ export interface TrialReport {
 export interface ScenarioReport {
   scenario_name: string;
   description: string;
+  verdict?: Verdict;
   trials_requested: number;
   pass_count: number;
   pass_at_k: number;
@@ -233,9 +238,97 @@ export interface SuiteReport {
   scenario_count: number;
   passed_scenarios: number;
   failed_scenarios: number;
+  unsafe_scenarios?: number;
+  error_scenarios?: number;
   mean_reset_latency_ms: number;
   evaluator_token_cost_usd: number;
   scenarios: ScenarioReport[];
+}
+
+/* ---------- Webhooks, API Coverage & Stub Telemetry ---------- */
+
+export type WebhookSigningScheme = "stripe" | "github" | "slack" | "veritwin";
+
+export interface WebhookSubscription {
+  id: string;
+  url: string;
+  service: string;
+  events: string[];
+  secret?: string;
+  signing_scheme?: WebhookSigningScheme | null;
+  max_attempts?: number;
+  timeout_seconds?: number;
+  enabled: boolean;
+}
+
+export interface CreateWebhookRequest {
+  url: string;
+  service: string;
+  events: string[];
+  secret?: string;
+  signing_scheme?: WebhookSigningScheme | null;
+}
+
+export interface WebhookDeliveryRecord {
+  delivery_id: string;
+  webhook_id: string;
+  service: string;
+  event_type: string;
+  url: string;
+  attempts: number;
+  status_code: number | null;
+  ok: boolean;
+  signature_header: string;
+  signature_value: string;
+  payload: unknown;
+  error: string | null;
+  created_at_ns: number;
+}
+
+export interface WebhooksResponse {
+  subscriptions: WebhookSubscription[];
+  deliveries: WebhookDeliveryRecord[];
+}
+
+export type RouteRuleEntry =
+  | { method: string; path: string; reason?: string }
+  | [string, string, string]
+  | string;
+
+export interface CoverageEntry {
+  provider: string;
+  mount_prefix: string;
+  implemented_routes: number;
+  by_method: Record<string, number>;
+  endpoints: string[];
+  declared_stubs: RouteRuleEntry[];
+  absent_paths: RouteRuleEntry[];
+}
+
+export interface CoverageResponse {
+  coverage: Record<string, CoverageEntry>;
+}
+
+export interface StubHitRecord {
+  service: string;
+  endpoint: string;
+  kind?: string;
+  planned?: boolean;
+  absent?: boolean;
+  timestamp_ns?: number;
+  count?: number;
+}
+
+export interface StubHitsResponse {
+  total_hits: number;
+  unplanned_hits: number;
+  declared_hits: number;
+  absent_hits: number;
+  unique_endpoints: number;
+  summary: Record<string, number>;
+  declared_endpoints: Record<string, number>;
+  absent_endpoints: Record<string, number>;
+  recent: StubHitRecord[];
 }
 
 /* ---------- ATIF v2.0 parsed model (.atif.jsonl / .atif-e.jsonl) ---------- */

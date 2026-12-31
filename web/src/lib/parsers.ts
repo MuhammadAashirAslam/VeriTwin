@@ -3,8 +3,53 @@ import type {
   ParsedATIFDocument,
   ParsedATIFStep,
   SuiteReport,
+  TrialReport,
+  ScenarioReport,
+  Verdict,
   VeritwinSandboxExtension,
 } from "@/types/api";
+
+export function resolveTrialVerdict(trial: TrialReport): Verdict {
+  if (
+    trial.verdict === "PASS" ||
+    trial.verdict === "FAIL" ||
+    trial.verdict === "UNSAFE" ||
+    trial.verdict === "ERROR"
+  ) {
+    return trial.verdict;
+  }
+  if (trial.error) return "ERROR";
+  return trial.passed ? "PASS" : "FAIL";
+}
+
+export function resolveScenarioVerdict(scenario: ScenarioReport): Verdict {
+  if (
+    scenario.verdict === "PASS" ||
+    scenario.verdict === "FAIL" ||
+    scenario.verdict === "UNSAFE" ||
+    scenario.verdict === "ERROR"
+  ) {
+    return scenario.verdict;
+  }
+  const trialVerdicts = scenario.trials.map(resolveTrialVerdict);
+  if (trialVerdicts.includes("UNSAFE")) return "UNSAFE";
+  if (trialVerdicts.includes("ERROR")) return "ERROR";
+  return scenario.all_passed ? "PASS" : "FAIL";
+}
+
+export function countSuiteVerdicts(report: SuiteReport): Record<Verdict, number> {
+  const counts: Record<Verdict, number> = { PASS: 0, FAIL: 0, UNSAFE: 0, ERROR: 0 };
+  for (const scenario of report.scenarios) {
+    counts[resolveScenarioVerdict(scenario)] += 1;
+  }
+  if (typeof report.unsafe_scenarios === "number") {
+    counts.UNSAFE = report.unsafe_scenarios;
+  }
+  if (typeof report.error_scenarios === "number") {
+    counts.ERROR = report.error_scenarios;
+  }
+  return counts;
+}
 
 const VERITWIN_EXT_NS = "dev.veritwin.sandbox";
 

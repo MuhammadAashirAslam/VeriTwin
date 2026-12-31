@@ -87,5 +87,11 @@ describe("LiveFeedView", () => {
     await user.click(screen.getByRole("button", { name: "Add Stripe 429" }));
     expect(onAddChaosRule).toHaveBeenCalledTimes(1);
     expect(onAddChaosRule.mock.calls[0][0].id).toBe("stripe-429-retry-test");
+
+    // Quick preset button adds Stripe commit-then-fail 500 rule
+    await user.click(screen.getByRole("button", { name: "Add commit-then-fail 500" }));
+    expect(onAddChaosRule).toHaveBeenCalledTimes(2);
+    expect(onAddChaosRule.mock.calls[1][0].action.type).toBe("commit_then_fail");
+    expect(onAddChaosRule.mock.calls[1][0].match.path_glob).toBe("/stripe/v1/refunds*");
   });
 });

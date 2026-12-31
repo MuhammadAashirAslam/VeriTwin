@@ -1,4 +1,4 @@
-import { Activity, Database, FileCheck2, ShieldAlert } from "lucide-react";
+import { Activity, Database, FileCheck2, ShieldAlert, Webhook } from "lucide-react";
 import type { InspectorView, TwinInfo } from "@/types/api";
 
 interface SidebarProps {
@@ -16,6 +16,7 @@ const NAV_ITEMS: { id: InspectorView; label: string; icon: typeof Activity }[] =
   { id: "live", label: "Live Feed", icon: Activity },
   { id: "diff", label: "State Diff", icon: Database },
   { id: "timeline", label: "Reliability & ATIF", icon: FileCheck2 },
+  { id: "fidelity", label: "Webhooks & Fidelity", icon: Webhook },
 ];
 
 export function Sidebar({
@@ -32,6 +33,7 @@ export function Sidebar({
     live: String(eventCount),
     diff: String(snapshotCount),
     timeline: null,
+    fidelity: null,
   };
 
   const content = (

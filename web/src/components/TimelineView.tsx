@@ -9,7 +9,7 @@ import {
 import { useRef, useState } from "react";
 import { CodeWell } from "@/components/CodeWell";
 import { ErrorBanner } from "@/components/ErrorBanner";
-import { protocolTone, StatusBadge, statusCodeTone } from "@/components/StatusBadge";
+import { protocolTone, StatusBadge, statusCodeTone, verdictTone } from "@/components/StatusBadge";
 import {
   formatIsoShort,
   formatLatency,
@@ -17,8 +17,14 @@ import {
   formatShortId,
   formatTimestampNs,
 } from "@/lib/format";
-import { parseUploadedArtifact, type LoadedArtifact } from "@/lib/parsers";
-import type { BoundaryEnvelope, ScenarioReport, ScenarioSummary } from "@/types/api";
+import {
+  countSuiteVerdicts,
+  parseUploadedArtifact,
+  resolveScenarioVerdict,
+  resolveTrialVerdict,
+  type LoadedArtifact,
+} from "@/lib/parsers";
+import type { BoundaryEnvelope, ScenarioReport, ScenarioSummary, Verdict } from "@/types/api";
 
 interface TimelineViewProps {
   events: BoundaryEnvelope[];
@@ -31,29 +37,46 @@ function WilsonBar({
   point,
   ciLow,
   ciHigh,
-  passed,
+  verdict,
 }: {
   point: number;
   ciLow: number;
   ciHigh: number;
-  passed: boolean;
+  verdict: Verdict;
 }) {
   const clampedLow = Math.max(0, Math.min(1, ciLow));
   const clampedHigh = Math.max(clampedLow, Math.min(1, ciHigh));
   const clampedPoint = Math.max(0, Math.min(1, point));
 
+  const rangeClass =
+    verdict === "PASS"
+      ? "bg-[#BBF7D0]"
+      : verdict === "UNSAFE"
+        ? "bg-[#FCA5A5]"
+        : verdict === "ERROR"
+          ? "bg-[#FDE68A]"
+          : "bg-[#FECACA]";
+  const markerClass =
+    verdict === "PASS"
+      ? "bg-[#15803D]"
+      : verdict === "UNSAFE"
+        ? "bg-[#991B1B]"
+        : verdict === "ERROR"
+          ? "bg-[#B45309]"
+          : "bg-[#B91C1C]";
+
   return (
     <div className="space-y-1 min-w-[140px]">
       <div className="relative h-2.5 bg-[#F0F2F6] border border-[#D0D7E2]">
         <div
-          className={`absolute top-0 bottom-0 ${passed ? "bg-[#BBF7D0]" : "bg-[#FECACA]"}`}
+          className={`absolute top-0 bottom-0 ${rangeClass}`}
           style={{
             left: `${clampedLow * 100}%`,
             width: `${Math.max(2, (clampedHigh - clampedLow) * 100)}%`,
           }}
         />
         <div
-          className={`absolute top-0 bottom-0 w-0.5 ${passed ? "bg-[#15803D]" : "bg-[#B91C1C]"}`}
+          className={`absolute top-0 bottom-0 w-0.5 ${markerClass}`}
           style={{ left: `calc(${clampedPoint * 100}% - 1px)` }}
         />
       </div>
@@ -66,7 +89,22 @@ function WilsonBar({
   );
 }
 
+function trialChipClasses(verdict: Verdict): string {
+  switch (verdict) {
+    case "PASS":
+      return "border-[#BBF7D0] bg-[#ECFDF3] text-[#15803D]";
+    case "UNSAFE":
+      return "border-[#FCA5A5] bg-[#FEE2E2] text-[#991B1B]";
+    case "ERROR":
+      return "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]";
+    case "FAIL":
+    default:
+      return "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]";
+  }
+}
+
 function ScenarioReportCard({ scenario }: { scenario: ScenarioReport }) {
+  const verdict = resolveScenarioVerdict(scenario);
   const failedInvariants = scenario.trials.flatMap((trial) =>
     trial.invariants.results
       .filter((r) => !r.passed)
@@ -81,9 +119,7 @@ function ScenarioReportCard({ scenario }: { scenario: ScenarioReport }) {
             <h4 className="font-mono text-[12.5px] font-semibold text-[#141923]">
               {scenario.scenario_name}
             </h4>
-            <StatusBadge tone={scenario.all_passed ? "ok" : "err"}>
-              {scenario.all_passed ? "PASS" : "FAIL"}
-            </StatusBadge>
+            <StatusBadge tone={verdictTone(verdict)}>{verdict}</StatusBadge>
           </div>
           {scenario.description ? (
             <p className="mt-0.5 text-[11.5px] text-[#505A6B]">{scenario.description}</p>
@@ -99,7 +135,15 @@ function ScenarioReportCard({ scenario }: { scenario: ScenarioReport }) {
           <div>
             <span className="text-[#687385] mr-1">pass^k</span>
             <span
-              className={`font-semibold ${scenario.all_passed ? "text-[#15803D]" : "text-[#B91C1C]"}`}
+              className={`font-semibold ${
+                verdict === "PASS"
+                  ? "text-[#15803D]"
+                  : verdict === "UNSAFE"
+                    ? "text-[#991B1B]"
+                    : verdict === "ERROR"
+                      ? "text-[#B45309]"
+                      : "text-[#B91C1C]"
+              }`}
             >
               {formatPercent(scenario.pass_power_k, 1)}
             </span>
@@ -122,31 +166,35 @@ function ScenarioReportCard({ scenario }: { scenario: ScenarioReport }) {
             }
             ciLow={scenario.wilson_ci_95[0]}
             ciHigh={scenario.wilson_ci_95[1]}
-            passed={scenario.all_passed}
+            verdict={verdict}
           />
         </div>
 
         <div>
           <div className="text-[11px] font-medium text-[#505A6B] mb-1">Trials</div>
           <div className="flex flex-wrap gap-1.5">
-            {scenario.trials.map((trial) => (
-              <div
-                key={trial.trial_index}
-                className={`border px-2 py-1 font-mono tabular-nums text-[11px] rounded-[2px] flex items-center gap-1.5 ${
-                  trial.passed
-                    ? "border-[#BBF7D0] bg-[#ECFDF3] text-[#15803D]"
-                    : "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
-                }`}
-              >
-                {trial.passed ? (
-                  <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                ) : (
-                  <XCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                )}
-                <span>T{trial.trial_index}</span>
-                <span className="text-[10.5px] opacity-80">{formatLatency(trial.duration_ms)}</span>
-              </div>
-            ))}
+            {scenario.trials.map((trial) => {
+              const tVerdict = resolveTrialVerdict(trial);
+              return (
+                <div
+                  key={trial.trial_index}
+                  className={`border px-2 py-1 font-mono tabular-nums text-[11px] rounded-[2px] flex items-center gap-1.5 ${trialChipClasses(tVerdict)}`}
+                >
+                  {tVerdict === "PASS" ? (
+                    <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : tVerdict === "ERROR" ? (
+                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <XCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>T{trial.trial_index}</span>
+                  <span className="font-semibold">{tVerdict}</span>
+                  <span className="text-[10.5px] opacity-80">
+                    {formatLatency(trial.duration_ms)}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -416,44 +464,67 @@ export function TimelineView({
             <ErrorBanner message={loadError} onDismiss={() => setLoadError(null)} />
           ) : null}
 
-          {artifact?.kind === "report" ? (
-            <div className="space-y-3">
-              <div className="grid grid-cols-2 sm:grid-cols-4 border border-[#DFE3EA] divide-x divide-y sm:divide-y-0 divide-[#DFE3EA] bg-[#F7F8FA]">
-                <div className="p-2.5">
-                  <div className="text-[11px] text-[#687385]">Result</div>
-                  <div className="mt-0.5">
-                    <StatusBadge tone={artifact.report.all_passed ? "ok" : "err"}>
-                      {artifact.report.all_passed ? "ALL PASSED" : "FAILED"}
-                    </StatusBadge>
+          {artifact?.kind === "report" ? (() => {
+            const verdictCounts = countSuiteVerdicts(artifact.report);
+            const overallTone = artifact.report.all_passed
+              ? "ok"
+              : verdictCounts.UNSAFE > 0
+                ? "unsafe"
+                : verdictCounts.ERROR > 0 && verdictCounts.FAIL === 0
+                  ? "warn"
+                  : "err";
+            const overallLabel = artifact.report.all_passed
+              ? "ALL PASSED"
+              : verdictCounts.UNSAFE > 0
+                ? "UNSAFE"
+                : "FAILED";
+            return (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-5 border border-[#DFE3EA] divide-x divide-y sm:divide-y-0 divide-[#DFE3EA] bg-[#F7F8FA]">
+                  <div className="p-2.5">
+                    <div className="text-[11px] text-[#687385]">Result</div>
+                    <div className="mt-0.5">
+                      <StatusBadge tone={overallTone}>{overallLabel}</StatusBadge>
+                    </div>
+                  </div>
+                  <div className="p-2.5">
+                    <div className="text-[11px] text-[#687385]">Scenarios</div>
+                    <div className="mt-0.5 font-mono tabular-nums text-[13px] font-semibold text-[#141923]">
+                      {artifact.report.passed_scenarios} / {artifact.report.scenario_count}
+                    </div>
+                  </div>
+                  <div className="p-2.5">
+                    <div className="text-[11px] text-[#687385]">UNSAFE</div>
+                    <div
+                      className={`mt-0.5 font-mono tabular-nums text-[13px] font-semibold ${
+                        verdictCounts.UNSAFE > 0 ? "text-[#991B1B]" : "text-[#141923]"
+                      }`}
+                    >
+                      {verdictCounts.UNSAFE}
+                    </div>
+                  </div>
+                  <div className="p-2.5">
+                    <div className="text-[11px] text-[#687385]">Mean reset</div>
+                    <div className="mt-0.5 font-mono tabular-nums text-[13px] font-semibold text-[#141923]">
+                      {formatLatency(artifact.report.mean_reset_latency_ms)}
+                    </div>
+                  </div>
+                  <div className="p-2.5">
+                    <div className="text-[11px] text-[#687385]">Evaluator cost</div>
+                    <div className="mt-0.5 font-mono tabular-nums text-[13px] font-semibold text-[#141923]">
+                      ${artifact.report.evaluator_token_cost_usd.toFixed(2)}
+                    </div>
                   </div>
                 </div>
-                <div className="p-2.5">
-                  <div className="text-[11px] text-[#687385]">Scenarios</div>
-                  <div className="mt-0.5 font-mono tabular-nums text-[13px] font-semibold text-[#141923]">
-                    {artifact.report.passed_scenarios} / {artifact.report.scenario_count}
-                  </div>
-                </div>
-                <div className="p-2.5">
-                  <div className="text-[11px] text-[#687385]">Mean reset</div>
-                  <div className="mt-0.5 font-mono tabular-nums text-[13px] font-semibold text-[#141923]">
-                    {formatLatency(artifact.report.mean_reset_latency_ms)}
-                  </div>
-                </div>
-                <div className="p-2.5">
-                  <div className="text-[11px] text-[#687385]">Evaluator cost</div>
-                  <div className="mt-0.5 font-mono tabular-nums text-[13px] font-semibold text-[#141923]">
-                    ${artifact.report.evaluator_token_cost_usd.toFixed(2)}
-                  </div>
-                </div>
-              </div>
 
-              <div className="space-y-2.5">
-                {artifact.report.scenarios.map((scenario) => (
-                  <ScenarioReportCard key={scenario.scenario_name} scenario={scenario} />
-                ))}
+                <div className="space-y-2.5">
+                  {artifact.report.scenarios.map((scenario) => (
+                    <ScenarioReportCard key={scenario.scenario_name} scenario={scenario} />
+                  ))}
+                </div>
               </div>
-            </div>
-          ) : null}
+            );
+          })() : null}
 
           {artifact?.kind === "atif" ? (
             <div className="space-y-3">
