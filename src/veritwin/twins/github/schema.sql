@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS github_issues (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     closed_at TEXT,
+    closed_by TEXT,
+    state_reason TEXT,
     UNIQUE (repo_id, number)
 );
 

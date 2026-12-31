@@ -365,6 +365,13 @@ def serialize_issue(
     assignee_obj = _user_obj(str(assignee)) if assignee is not None else None
     repo_url = f"https://api.github.com/repos/{repo_full_name}"
     issue_url = f"{repo_url}/issues/{number}"
+    row_keys = row.keys()
+    closed_by_raw = row["closed_by"] if "closed_by" in row_keys else None
+    state_reason_raw = (
+        row["state_reason"]
+        if "state_reason" in row_keys
+        else ("completed" if state == "closed" else None)
+    )
     payload: dict[str, Any] = {
         "id": issue_id,
         "node_id": _node_id("I", issue_id),
@@ -390,8 +397,8 @@ def serialize_issue(
         "created_at": str(row["created_at"]),
         "updated_at": str(row["updated_at"]),
         "closed_at": row["closed_at"],
-        "closed_by": None,
-        "state_reason": "completed" if state == "closed" else None,
+        "closed_by": _user_obj(str(closed_by_raw)) if closed_by_raw else None,
+        "state_reason": str(state_reason_raw) if state_reason_raw is not None else None,
         "timeline_url": f"{issue_url}/timeline",
         "performed_via_github_app": None,
         "reactions": _reactions_obj(f"{issue_url}/reactions"),

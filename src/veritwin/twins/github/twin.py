@@ -41,6 +41,26 @@ _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 _ISSUE_UPDATE_DEPRECATION_LINK = (
     '<https://docs.github.com/rest/issues/issues#update-an-issue>; rel="deprecation"'
 )
+_VALID_STATE_REASONS: frozenset[str] = frozenset(
+    {"completed", "not_planned", "reopened", "duplicate"}
+)
+
+
+def _ensure_github_issue_columns(conn: sqlite3.Connection) -> None:
+    """Idempotently add newer github_issues columns for pre-existing SQLite databases."""
+    existing_cols = {
+        str(col_row[1]) for col_row in conn.execute("PRAGMA table_info(github_issues)").fetchall()
+    }
+    altered = False
+    if "closed_by" not in existing_cols:
+        conn.execute("ALTER TABLE github_issues ADD COLUMN closed_by TEXT")
+        altered = True
+    if "state_reason" not in existing_cols:
+        conn.execute("ALTER TABLE github_issues ADD COLUMN state_reason TEXT")
+        altered = True
+    if altered:
+        conn.commit()
+
 
 GITHUB_TABLES: tuple[str, ...] = (
     "github_repos",
@@ -362,8 +382,8 @@ def _create_issue_record(
     cursor = conn.execute(
         "INSERT INTO github_issues "
         "(repo_id, number, title, body, state, author, assignee, "
-        "created_at, updated_at, closed_at) "
-        "VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, NULL)",
+        "created_at, updated_at, closed_at, closed_by, state_reason) "
+        "VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, NULL, NULL, NULL)",
         (
             repo_id,
             number,
@@ -387,6 +407,8 @@ def _update_issue_record(
     repo_row: sqlite3.Row,
     issue_number: int,
     payload: dict[str, Any],
+    *,
+    actor: str = DEFAULT_ACTOR,
 ) -> dict[str, Any]:
     repo_id = int(repo_row["id"])
     row = _require_issue(conn, repo_id, issue_number)
@@ -434,8 +456,26 @@ def _update_issue_record(
     else:
         assignee = row["assignee"]
 
-    state = str(row["state"])
+    payload_reason: str | None = None
+    if "state_reason" in payload:
+        raw_reason = payload["state_reason"]
+        if raw_reason is None:
+            payload_reason = None
+        elif isinstance(raw_reason, str) and raw_reason in _VALID_STATE_REASONS:
+            payload_reason = raw_reason
+        else:
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Issue", "field": "state_reason", "code": "invalid"}],
+            )
+
+    prev_state = str(row["state"])
+    state = prev_state
     closed_at = row["closed_at"]
+    row_keys = row.keys()
+    closed_by: str | None = row["closed_by"] if "closed_by" in row_keys else None
+    state_reason: str | None = row["state_reason"] if "state_reason" in row_keys else None
     now = utc_now_iso()
 
     if "state" in payload:
@@ -454,7 +494,28 @@ def _update_issue_record(
                 errors=[{"resource": "Issue", "field": "state", "code": "invalid"}],
             )
         state = new_state
-        closed_at = now if new_state == "closed" else None
+        if new_state == "closed":
+            closed_at = now
+            closed_by = actor
+            if "state_reason" in payload and payload_reason is not None:
+                state_reason = payload_reason
+            else:
+                state_reason = (
+                    str(state_reason) if (prev_state == "closed" and state_reason) else "completed"
+                )
+        else:
+            closed_at = None
+            closed_by = None
+            if prev_state == "closed":
+                state_reason = (
+                    payload_reason
+                    if ("state_reason" in payload and payload_reason is not None)
+                    else "reopened"
+                )
+            elif "state_reason" in payload:
+                state_reason = payload_reason
+    elif "state_reason" in payload:
+        state_reason = payload_reason
 
     label_names: list[str] | None = None
     if "labels" in payload:
@@ -462,9 +523,10 @@ def _update_issue_record(
 
     conn.execute(
         "UPDATE github_issues "
-        "SET title = ?, body = ?, state = ?, assignee = ?, updated_at = ?, closed_at = ? "
+        "SET title = ?, body = ?, state = ?, assignee = ?, updated_at = ?, "
+        "closed_at = ?, closed_by = ?, state_reason = ? "
         "WHERE id = ?",
-        (title, body, state, assignee, now, closed_at, issue_id),
+        (title, body, state, assignee, now, closed_at, closed_by, state_reason, issue_id),
     )
 
     if label_names is not None:
@@ -1130,6 +1192,20 @@ class GitHubTwin(BaseTwin):
     def schema_sql(self) -> str:
         return _SCHEMA_PATH.read_text(encoding="utf-8")
 
+    def initialize(
+        self,
+        conn: sqlite3.Connection,
+        fixture: dict[str, Any] | None = None,
+    ) -> None:
+        ddl = self.schema_sql()
+        if not ddl.strip():
+            raise ValueError(f"Twin {self.meta.name!r} returned empty schema_sql().")
+        conn.executescript(ddl)
+        _ensure_github_issue_columns(conn)
+        if fixture is not None:
+            self.seed(conn, fixture)
+            conn.commit()
+
     def declared_stubs(self) -> tuple[tuple[str, str, str], ...]:
         return (
             (
@@ -1234,10 +1310,15 @@ class GitHubTwin(BaseTwin):
             state = str(issue.get("state", "open")).lower()
             created_at = str(issue.get("created_at", now))
             closed_at = issue.get("closed_at") if state == "closed" else None
+            closed_by = issue.get("closed_by") or (
+                issue.get("author", DEFAULT_ACTOR) if state == "closed" else None
+            )
+            state_reason = issue.get("state_reason") or ("completed" if state == "closed" else None)
             cursor = conn.execute(
                 "INSERT INTO github_issues "
                 "(repo_id, number, title, body, state, author, assignee, "
-                "created_at, updated_at, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "created_at, updated_at, closed_at, closed_by, state_reason) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     repo_id,
                     number,
@@ -1249,6 +1330,8 @@ class GitHubTwin(BaseTwin):
                     created_at,
                     str(issue.get("updated_at", created_at)),
                     closed_at,
+                    closed_by,
+                    state_reason,
                 ),
             )
             issue_id = int(cursor.lastrowid or 0)
@@ -1712,12 +1795,12 @@ class GitHubTwin(BaseTwin):
             request: Request,
         ) -> JSONResponse:
             try:
-                resolve_github_actor(request.headers.get("authorization"), required=True)
+                actor = resolve_github_actor(request.headers.get("authorization"), required=True)
                 issue_num = _parse_int_path(issue_number, error_status=404)
                 payload = await _parse_json_body(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
-                issue_obj = _update_issue_record(conn, repo_row, issue_num, payload)
+                issue_obj = _update_issue_record(conn, repo_row, issue_num, payload, actor=actor)
                 conn.commit()
                 return _json_response(issue_obj)
             except GitHubAPIError as exc:
@@ -1731,12 +1814,12 @@ class GitHubTwin(BaseTwin):
             request: Request,
         ) -> JSONResponse:
             try:
-                resolve_github_actor(request.headers.get("authorization"), required=True)
+                actor = resolve_github_actor(request.headers.get("authorization"), required=True)
                 issue_num = _parse_int_path(issue_number, error_status=404)
                 payload = await _parse_json_body(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
-                issue_obj = _update_issue_record(conn, repo_row, issue_num, payload)
+                issue_obj = _update_issue_record(conn, repo_row, issue_num, payload, actor=actor)
                 conn.commit()
                 return _json_response(issue_obj, link=_ISSUE_UPDATE_DEPRECATION_LINK)
             except GitHubAPIError as exc:
@@ -2314,7 +2397,10 @@ class GitHubTwin(BaseTwin):
 
         async def update_issue(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
             repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
-            issue_obj = _update_issue_record(conn, repo_row, int(args["issue_number"]), args)
+            actor = str(args.get("author", DEFAULT_ACTOR))
+            issue_obj = _update_issue_record(
+                conn, repo_row, int(args["issue_number"]), args, actor=actor
+            )
             conn.commit()
             return issue_obj
 

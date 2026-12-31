@@ -422,3 +422,99 @@ async def test_github_update_issue_validation_rejects_bad_types(
     assert cleared.status_code == 200
     assert cleared.json()["body"] == ""
     assert cleared.json()["assignee"] is None
+
+
+async def test_github_issue_closed_by_and_state_reason_lifecycle(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    creator_auth = {"Authorization": "Bearer actor:alice"}
+    closer_auth = {"Authorization": "Bearer actor:triage-lead"}
+
+    created = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Track close metadata", "body": "Lifecycle test"},
+        headers=creator_auth,
+    )
+    assert created.status_code == 201
+    issue_num = created.json()["number"]
+    assert created.json()["closed_by"] is None
+    assert created.json()["state_reason"] is None
+
+    closed = await client.patch(
+        f"/github/repos/acme/support/issues/{issue_num}",
+        json={"state": "closed"},
+        headers=closer_auth,
+    )
+    assert closed.status_code == 200
+    assert closed.json()["state_reason"] == "completed"
+    assert closed.json()["closed_by"] is not None
+    assert closed.json()["closed_by"]["login"] == "triage-lead"
+    assert "node_id" in closed.json()["closed_by"]
+    assert "avatar_url" in closed.json()["closed_by"]
+
+    bad_reason = await client.patch(
+        f"/github/repos/acme/support/issues/{issue_num}",
+        json={"state_reason": "bogus_reason"},
+        headers=closer_auth,
+    )
+    assert bad_reason.status_code == 422
+
+    reopened = await client.patch(
+        f"/github/repos/acme/support/issues/{issue_num}",
+        json={"state": "open"},
+        headers=creator_auth,
+    )
+    assert reopened.status_code == 200
+    assert reopened.json()["closed_by"] is None
+    assert reopened.json()["state_reason"] == "reopened"
+
+    closed_not_planned = await client.post(
+        f"/github/repos/acme/support/issues/{issue_num}",
+        json={"state": "closed", "state_reason": "not_planned"},
+        headers=closer_auth,
+    )
+    assert closed_not_planned.status_code == 200
+    assert closed_not_planned.json()["closed_by"]["login"] == "triage-lead"
+    assert closed_not_planned.json()["state_reason"] == "not_planned"
+
+
+def test_github_legacy_db_migrates_issue_columns() -> None:
+    conn = sqlite3.connect(":memory:")
+    configure_sqlite_connection(conn)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE github_repos (
+                id INTEGER PRIMARY KEY,
+                owner TEXT NOT NULL,
+                name TEXT NOT NULL,
+                full_name TEXT NOT NULL UNIQUE,
+                description TEXT NOT NULL DEFAULT '',
+                private INTEGER NOT NULL DEFAULT 0,
+                default_branch TEXT NOT NULL DEFAULT 'main',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE github_issues (
+                id INTEGER PRIMARY KEY,
+                repo_id INTEGER NOT NULL REFERENCES github_repos (id) ON DELETE CASCADE,
+                number INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL DEFAULT 'open',
+                author TEXT NOT NULL,
+                assignee TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                closed_at TEXT,
+                UNIQUE (repo_id, number)
+            );
+            """
+        )
+        GitHubTwin().initialize(conn, None)
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(github_issues)").fetchall()}
+        assert "closed_by" in cols
+        assert "state_reason" in cols
+    finally:
+        conn.close()
