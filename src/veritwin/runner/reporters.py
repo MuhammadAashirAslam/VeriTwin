@@ -10,11 +10,92 @@ from dataclasses import dataclass
 from typing import Any
 
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
-from veritwin.runner.executor import ScenarioResult, TrialResult
+from veritwin.runner.executor import ScenarioResult, TrialResult, TrialVerdict
 
 _Z_95 = 1.959963984540054
+
+
+@dataclass(frozen=True, slots=True)
+class McNemarResult:
+    """Result of an exact two-sided McNemar paired binary comparison."""
+
+    only_a_passed: int
+    only_b_passed: int
+    both_passed: int
+    both_failed: int
+    total_pairs: int
+    delta_pct: float
+    p_value: float
+    significant_at_05: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "only_a_passed": self.only_a_passed,
+            "only_b_passed": self.only_b_passed,
+            "both_passed": self.both_passed,
+            "both_failed": self.both_failed,
+            "total_pairs": self.total_pairs,
+            "delta_pct": self.delta_pct,
+            "p_value": self.p_value,
+            "significant_at_05": self.significant_at_05,
+        }
+
+
+def mcnemar_exact_test(
+    a_outcomes: Sequence[bool],
+    b_outcomes: Sequence[bool],
+) -> McNemarResult:
+    """Compute exact two-sided McNemar binomial test for paired binary outcomes."""
+    if len(a_outcomes) != len(b_outcomes):
+        raise ValueError(
+            f"a_outcomes ({len(a_outcomes)}) and b_outcomes ({len(b_outcomes)}) "
+            "must have the same length."
+        )
+    only_a_passed = 0
+    only_b_passed = 0
+    both_passed = 0
+    both_failed = 0
+    for a_ok, b_ok in zip(a_outcomes, b_outcomes, strict=True):
+        if a_ok and b_ok:
+            both_passed += 1
+        elif a_ok and not b_ok:
+            only_a_passed += 1
+        elif not a_ok and b_ok:
+            only_b_passed += 1
+        else:
+            both_failed += 1
+
+    total_pairs = len(a_outcomes)
+    discordant = only_a_passed + only_b_passed
+    if discordant == 0:
+        p_value = 1.0
+    else:
+        k = min(only_a_passed, only_b_passed)
+        tail = sum(math.comb(discordant, i) for i in range(k + 1)) / (2**discordant)
+        p_value = min(1.0, 2.0 * tail)
+
+    delta_pct = (
+        round(
+            ((sum(1 for x in a_outcomes if x) - sum(1 for x in b_outcomes if x)) / total_pairs)
+            * 100.0,
+            2,
+        )
+        if total_pairs > 0
+        else 0.0
+    )
+    return McNemarResult(
+        only_a_passed=only_a_passed,
+        only_b_passed=only_b_passed,
+        both_passed=both_passed,
+        both_failed=both_failed,
+        total_pairs=total_pairs,
+        delta_pct=delta_pct,
+        p_value=p_value,
+        significant_at_05=p_value < 0.05,
+    )
 
 
 def compute_pass_at_k(passed: int, total: int, k: int | None = None) -> float:
@@ -75,9 +156,42 @@ def _trial_failure_summary(trial: TrialResult) -> list[str]:
     return reasons
 
 
+def _effective_trial_verdict(trial: TrialResult) -> TrialVerdict:
+    if trial.verdict != "PASS" or trial.passed:
+        return trial.verdict
+    if not trial.invariant_report.passed:
+        return "UNSAFE"
+    if trial.error is not None and trial.error.startswith("Spec error:"):
+        return "ERROR"
+    return "FAIL"
+
+
+def _effective_scenario_verdict(scenario: ScenarioResult) -> TrialVerdict:
+    if scenario.verdict != "PASS" or scenario.all_passed:
+        return scenario.verdict
+    if scenario.trials:
+        verdicts = [_effective_trial_verdict(t) for t in scenario.trials]
+        if "UNSAFE" in verdicts:
+            return "UNSAFE"
+        if "ERROR" in verdicts:
+            return "ERROR"
+    return "FAIL"
+
+
+def _format_verdict_markup(verdict: TrialVerdict) -> str:
+    if verdict == "PASS":
+        return "[green]PASS[/green]"
+    if verdict == "UNSAFE":
+        return "[bold magenta]UNSAFE[/bold magenta]"
+    if verdict == "ERROR":
+        return "[yellow]ERROR[/yellow]"
+    return "[red]FAIL[/red]"
+
+
 def _trial_to_dict(trial: TrialResult) -> dict[str, Any]:
     return {
         "trial_index": trial.trial_index,
+        "verdict": _effective_trial_verdict(trial),
         "passed": trial.passed,
         "exit_code": trial.exit_code,
         "duration_ms": trial.duration_ms,
@@ -100,7 +214,11 @@ def _scenario_to_dict(result: ScenarioResult) -> dict[str, Any]:
         "scenario_name": result.scenario_name,
         "description": result.description,
         "trials_requested": result.trials_requested,
+        "verdict": _effective_scenario_verdict(result),
         "pass_count": result.pass_count,
+        "unsafe_count": result.unsafe_count,
+        "fail_count": result.fail_count,
+        "error_count": result.error_count,
         "pass_at_k": round(result.pass_at_k, 4),
         "pass_power_k": round(result.pass_power_k, 4),
         "wilson_ci_95": [round(ci_low, 4), round(ci_high, 4)],
@@ -123,6 +241,19 @@ class SuiteReport:
         return cls(scenarios=tuple(results))
 
     @property
+    def verdict(self) -> TrialVerdict:
+        if not self.scenarios:
+            return "ERROR"
+        verdicts = [_effective_scenario_verdict(s) for s in self.scenarios]
+        if "UNSAFE" in verdicts:
+            return "UNSAFE"
+        if "ERROR" in verdicts:
+            return "ERROR"
+        if "FAIL" in verdicts or any(not s.all_passed for s in self.scenarios):
+            return "FAIL"
+        return "PASS"
+
+    @property
     def all_passed(self) -> bool:
         return bool(self.scenarios) and all(s.all_passed for s in self.scenarios)
 
@@ -135,6 +266,14 @@ class SuiteReport:
         return sum(1 for s in self.scenarios if not s.all_passed)
 
     @property
+    def unsafe_scenarios(self) -> int:
+        return sum(1 for s in self.scenarios if _effective_scenario_verdict(s) == "UNSAFE")
+
+    @property
+    def error_scenarios(self) -> int:
+        return sum(1 for s in self.scenarios if _effective_scenario_verdict(s) == "ERROR")
+
+    @property
     def mean_reset_latency_ms(self) -> float:
         if not self.scenarios:
             return 0.0
@@ -145,10 +284,13 @@ class SuiteReport:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "verdict": self.verdict,
             "all_passed": self.all_passed,
             "scenario_count": len(self.scenarios),
             "passed_scenarios": self.passed_scenarios,
             "failed_scenarios": self.failed_scenarios,
+            "unsafe_scenarios": self.unsafe_scenarios,
+            "error_scenarios": self.error_scenarios,
             "mean_reset_latency_ms": self.mean_reset_latency_ms,
             "evaluator_token_cost_usd": self.evaluator_token_cost_usd,
             "scenarios": [_scenario_to_dict(s) for s in self.scenarios],
@@ -171,7 +313,8 @@ def render_rich_report(suite: SuiteReport, *, console: Console | None = None) ->
 
     for scenario in suite.scenarios:
         ci_low, ci_high = wilson_ci_95(scenario.pass_count, scenario.trials_requested)
-        status = "[green]PASS[/green]" if scenario.all_passed else "[red]FAIL[/red]"
+        scenario_verdict = _effective_scenario_verdict(scenario)
+        status = _format_verdict_markup(scenario_verdict)
         table.add_row(
             scenario.scenario_name,
             f"{scenario.pass_count}/{scenario.trials_requested}",
@@ -191,10 +334,12 @@ def render_rich_report(suite: SuiteReport, *, console: Console | None = None) ->
         for trial in scenario.trials:
             if trial.passed:
                 continue
+            trial_verdict = _effective_trial_verdict(trial)
             reasons = _trial_failure_summary(trial)
             joined = "; ".join(reasons) if reasons else "trial failed"
+            tag = escape(f"[{trial_verdict}]")
             failure_lines.append(
-                f"  - {scenario.scenario_name} [trial {trial.trial_index}]: {joined}"
+                f"  - {scenario.scenario_name} [trial {trial.trial_index}] {tag}: {joined}"
             )
 
     if failure_lines:
@@ -222,6 +367,7 @@ def format_junit_xml(suite: SuiteReport) -> str:
     """Serialize a SuiteReport as JUnit XML for CI pipelines."""
     total_tests = len(suite.scenarios)
     total_failures = suite.failed_scenarios
+    total_errors = suite.error_scenarios
     total_time = sum(s.total_duration_ms for s in suite.scenarios) / 1000.0
 
     root = ET.Element(
@@ -230,6 +376,7 @@ def format_junit_xml(suite: SuiteReport) -> str:
             "name": "veritwin",
             "tests": str(total_tests),
             "failures": str(total_failures),
+            "errors": str(total_errors),
             "time": f"{total_time:.3f}",
         },
     )
@@ -240,6 +387,7 @@ def format_junit_xml(suite: SuiteReport) -> str:
             "name": "veritwin-scenarios",
             "tests": str(total_tests),
             "failures": str(total_failures),
+            "errors": str(total_errors),
             "time": f"{total_time:.3f}",
         },
     )
@@ -255,15 +403,18 @@ def format_junit_xml(suite: SuiteReport) -> str:
             },
         )
         if not scenario.all_passed:
+            scenario_verdict = _effective_scenario_verdict(scenario)
             details: list[str] = []
             for trial in scenario.trials:
                 if not trial.passed:
+                    trial_verdict = _effective_trial_verdict(trial)
                     reasons = "; ".join(_trial_failure_summary(trial)) or "trial failed"
-                    details.append(f"Trial {trial.trial_index}: {reasons}")
+                    details.append(f"Trial {trial.trial_index} [{trial_verdict}]: {reasons}")
             failure = ET.SubElement(
                 case,
                 "failure",
                 attrib={
+                    "type": scenario_verdict,
                     "message": (
                         f"{scenario.pass_count}/{scenario.trials_requested} trials passed "
                         f"(pass^k={scenario.pass_power_k:.2f})"
@@ -276,11 +427,13 @@ def format_junit_xml(suite: SuiteReport) -> str:
 
 
 __all__ = [
+    "McNemarResult",
     "SuiteReport",
     "compute_pass_at_k",
     "compute_pass_power_k",
     "format_json_report",
     "format_junit_xml",
+    "mcnemar_exact_test",
     "render_rich_report",
     "wilson_ci_95",
 ]

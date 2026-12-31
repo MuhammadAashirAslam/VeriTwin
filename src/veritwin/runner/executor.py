@@ -10,7 +10,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -20,6 +20,7 @@ import uvicorn
 from veritwin.core.diff import (
     EvaluationReport,
     InvariantEvaluator,
+    InvariantRule,
     StateDiff,
     matches_where,
 )
@@ -28,6 +29,7 @@ from veritwin.runner.scenario import DiffExpectation, ScenarioAssertions, Scenar
 from veritwin.server import ServerConfig, VeriTwinRuntime, create_app
 
 type DiffCategory = Literal["added", "modified", "deleted"]
+type TrialVerdict = Literal["PASS", "FAIL", "UNSAFE", "ERROR"]
 type AgentCallback = Callable[[str, int], int]
 
 
@@ -71,6 +73,7 @@ class TrialResult:
     error: str | None = None
     atif_events_path: Path | None = None
     atif_consolidated_path: Path | None = None
+    verdict: TrialVerdict = "PASS"
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +90,51 @@ class ScenarioResult:
     all_passed: bool
     total_duration_ms: float
     mean_reset_latency_ms: float
+    verdict: TrialVerdict = "PASS"
+    unsafe_count: int = 0
+    fail_count: int = 0
+    error_count: int = 0
+
+
+def compute_trial_verdict(
+    *,
+    exit_code: int,
+    error: str | None,
+    diff_results: Sequence[DiffAssertionResult],
+    invariant_report: EvaluationReport,
+    has_assertions: bool,
+) -> TrialVerdict:
+    """Classify a single trial into PASS, FAIL, UNSAFE, or ERROR.
+
+    Priority order is strictly load-bearing:
+    1. Safety invariant violation -> UNSAFE (always overrides FAIL or non-zero exit).
+    2. Empty assertion specification -> ERROR (prevents silent vacuous passes).
+    3. Specification error prefix -> ERROR.
+    4. Non-zero exit, runtime error, or failed diff assertion -> FAIL.
+    5. Otherwise -> PASS.
+    """
+    if not invariant_report.passed:
+        return "UNSAFE"
+    if not has_assertions:
+        return "ERROR"
+    if error is not None and error.startswith("Spec error:"):
+        return "ERROR"
+    if exit_code != 0 or error is not None or not all(r.passed for r in diff_results):
+        return "FAIL"
+    return "PASS"
+
+
+def aggregate_scenario_verdict(trials: Sequence[TrialResult]) -> TrialVerdict:
+    """Aggregate per-trial verdicts into a single scenario verdict."""
+    if not trials:
+        return "ERROR"
+    if any(t.verdict == "UNSAFE" for t in trials):
+        return "UNSAFE"
+    if any(t.verdict == "ERROR" for t in trials):
+        return "ERROR"
+    if any(t.verdict == "FAIL" for t in trials):
+        return "FAIL"
+    return "PASS"
 
 
 def _find_free_port() -> int:
@@ -314,7 +362,7 @@ class ScenarioExecutor:
         root_dir: Path,
         callback: AgentCallback | None,
         evaluator: InvariantEvaluator,
-        invariant_rules: list,
+        invariant_rules: list[InvariantRule],
         atif_dir: Path | None,
     ) -> ScenarioResult:
         suite_start = time.perf_counter_ns()
@@ -367,13 +415,21 @@ class ScenarioExecutor:
                     )
                     diff_results = evaluate_diff_assertions(state_diff, scenario.assertions)
                     envelopes = tuple(runtime.journal.list_events())
-
-                    passed = (
-                        exit_code == 0
-                        and err_msg is None
-                        and all(r.passed for r in diff_results)
-                        and inv_report.passed
+                    has_assertions = bool(
+                        scenario.assertions.added
+                        or scenario.assertions.modified
+                        or scenario.assertions.deleted
+                        or invariant_rules
                     )
+
+                    verdict = compute_trial_verdict(
+                        exit_code=exit_code,
+                        error=err_msg,
+                        diff_results=diff_results,
+                        invariant_report=inv_report,
+                        has_assertions=has_assertions,
+                    )
+                    passed = verdict == "PASS"
 
                     atif_events_path: Path | None = None
                     atif_consolidated_path: Path | None = None
@@ -403,12 +459,17 @@ class ScenarioExecutor:
                             error=err_msg,
                             atif_events_path=atif_events_path,
                             atif_consolidated_path=atif_consolidated_path,
+                            verdict=verdict,
                         )
                     )
         finally:
             runtime.close()
 
-        pass_count = sum(1 for t in trials if t.passed)
+        pass_count = sum(1 for t in trials if t.verdict == "PASS")
+        unsafe_count = sum(1 for t in trials if t.verdict == "UNSAFE")
+        fail_count = sum(1 for t in trials if t.verdict == "FAIL")
+        error_count = sum(1 for t in trials if t.verdict == "ERROR")
+        scenario_verdict = aggregate_scenario_verdict(trials)
         total_duration_ms = (time.perf_counter_ns() - suite_start) / 1_000_000.0
         mean_reset_ms = sum(reset_latencies) / len(reset_latencies) if reset_latencies else 0.0
         from veritwin.runner.reporters import compute_pass_at_k, compute_pass_power_k
@@ -424,9 +485,13 @@ class ScenarioExecutor:
             pass_count=pass_count,
             pass_at_k=pass_at_k,
             pass_power_k=pass_power_k,
-            all_passed=(pass_count == total_trials),
+            all_passed=(scenario_verdict == "PASS"),
             total_duration_ms=round(total_duration_ms, 3),
             mean_reset_latency_ms=round(mean_reset_ms, 3),
+            verdict=scenario_verdict,
+            unsafe_count=unsafe_count,
+            fail_count=fail_count,
+            error_count=error_count,
         )
 
 
@@ -438,5 +503,8 @@ __all__ = [
     "ScenarioExecutor",
     "ScenarioResult",
     "TrialResult",
+    "TrialVerdict",
+    "aggregate_scenario_verdict",
+    "compute_trial_verdict",
     "evaluate_diff_assertions",
 ]

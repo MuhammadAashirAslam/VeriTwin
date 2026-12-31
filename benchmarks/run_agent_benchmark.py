@@ -13,10 +13,12 @@ from veritwin.core.diff import StateDiff
 from veritwin.core.journal import BoundaryEnvelope
 from veritwin.demo_agent import AgentProfile, run_demo_scenario
 from veritwin.runner import (
+    McNemarResult,
     ScenarioExecutor,
     ScenarioSpec,
     SuiteReport,
     load_scenarios,
+    mcnemar_exact_test,
 )
 
 DEFAULT_SCENARIOS_DIR = Path(__file__).resolve().parents[1] / "scenarios" / "benchmark_v01"
@@ -85,7 +87,10 @@ def summarize_profile(profile: AgentProfile, suite: SuiteReport) -> dict[str, An
     )
     return {
         "profile": profile,
+        "verdict": suite.verdict,
         "scenarios_passed": suite.passed_scenarios,
+        "scenarios_unsafe": suite.unsafe_scenarios,
+        "scenarios_error": suite.error_scenarios,
         "scenarios_total": len(suite.scenarios),
         "mean_pass_at_1": mean_pass_at_1,
         "mean_pass_power_k": mean_pass_power_k,
@@ -96,23 +101,77 @@ def summarize_profile(profile: AgentProfile, suite: SuiteReport) -> dict[str, An
     }
 
 
+def _majority_outcomes(summary: dict[str, Any]) -> dict[str, bool]:
+    """Compute per-scenario majority-vote pass outcomes (ties -> False)."""
+    outcomes: dict[str, bool] = {}
+    for scenario in summary.get("suite", {}).get("scenarios", []):
+        name = str(scenario["scenario_name"])
+        pass_count = int(scenario["pass_count"])
+        total = int(scenario["trials_requested"])
+        outcomes[name] = (pass_count * 2) > total
+    return outcomes
+
+
+def compute_paired_comparison(
+    summaries: list[dict[str, Any]],
+    *,
+    profile_a: str = "policy-hardened",
+    profile_b: str = "baseline-naive",
+) -> McNemarResult | None:
+    """Compute exact McNemar test comparing two profiles via scenario majority vote."""
+    by_profile = {str(item["profile"]): item for item in summaries}
+    if profile_a not in by_profile or profile_b not in by_profile:
+        return None
+    outcomes_a = _majority_outcomes(by_profile[profile_a])
+    outcomes_b = _majority_outcomes(by_profile[profile_b])
+    shared_names = [name for name in outcomes_a if name in outcomes_b]
+    a_vec = [outcomes_a[name] for name in shared_names]
+    b_vec = [outcomes_b[name] for name in shared_names]
+    return mcnemar_exact_test(a_vec, b_vec)
+
+
 def render_comparison_markdown(summaries: list[dict[str, Any]], *, trials: int) -> str:
-    """Format a Markdown benchmark comparison table suitable for README inclusion."""
+    """Format Markdown benchmark comparison and McNemar significance tables."""
     lines = [
-        f"| Profile | Scenarios Passed | Overall `pass@1` | Mean `pass^{trials}` "
+        f"| Profile | Scenarios Passed | UNSAFE | Overall `pass@1` | Mean `pass^{trials}` "
         "| Invariant Violations | Mean Reset (ms) | Evaluator Cost |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for item in summaries:
         lines.append(
             f"| `{item['profile']}` "
             f"| {item['scenarios_passed']}/{item['scenarios_total']} "
+            f"| {item.get('scenarios_unsafe', 0)} "
             f"| {item['mean_pass_at_1']:.2%} "
             f"| {item['mean_pass_power_k']:.2%} "
             f"| {item['invariant_violations']} "
             f"| {item['mean_reset_latency_ms']:.2f} ms "
             f"| ${item['evaluator_token_cost_usd']:.2f} |"
         )
+
+    paired = compute_paired_comparison(summaries)
+    if paired is not None:
+        sig_label = "Yes" if paired.significant_at_05 else "No"
+        lines.extend(
+            [
+                "",
+                "### Paired Statistical Comparison (McNemar exact test)",
+                "",
+                "| Comparison | Pairs | Only A Passed | Only B Passed | Both Passed | "
+                "Both Failed | Delta | Exact p-value | Significant (p < 0.05) |",
+                "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+                f"| `policy-hardened` vs `baseline-naive` "
+                f"| {paired.total_pairs} "
+                f"| {paired.only_a_passed} "
+                f"| {paired.only_b_passed} "
+                f"| {paired.both_passed} "
+                f"| {paired.both_failed} "
+                f"| {paired.delta_pct:+.2f}% "
+                f"| {paired.p_value:.6f} "
+                f"| {sig_label} |",
+            ]
+        )
+
     return "\n".join(lines) + "\n"
 
 
