@@ -143,34 +143,35 @@ def paginate_rows(
     ending_before: str | None = None,
 ) -> tuple[list[sqlite3.Row], bool]:
     """Apply Stripe cursor-based pagination over rows ordered newest-first."""
-    if limit < 1 or limit > 100:
+    if limit < 1:
         raise StripeAPIError(
             400,
             "invalid_request_error",
-            "Invalid limit: must be an integer between 1 and 100.",
+            "Invalid limit: must be a positive integer.",
             param="limit",
         )
-    if starting_after is not None and ending_before is not None:
-        raise StripeAPIError(
-            400,
-            "invalid_request_error",
-            "You cannot specify both starting_after and ending_before.",
-        )
+    effective_limit = min(limit, 100)
 
     items = list(rows)
     if starting_after is not None:
         idx = _find_row_index(items, starting_after, param="starting_after")
+        if ending_before is not None:
+            raise StripeAPIError(
+                400,
+                "invalid_request_error",
+                "You cannot specify both starting_after and ending_before.",
+            )
         sliced = items[idx + 1 :]
-        return sliced[:limit], len(sliced) > limit
+        return sliced[:effective_limit], len(sliced) > effective_limit
 
     if ending_before is not None:
         idx = _find_row_index(items, ending_before, param="ending_before")
         before_items = items[:idx]
-        if len(before_items) > limit:
-            return before_items[-limit:], True
+        if len(before_items) > effective_limit:
+            return before_items[-effective_limit:], True
         return before_items, False
 
-    return items[:limit], len(items) > limit
+    return items[:effective_limit], len(items) > effective_limit
 
 
 def _find_row_index(rows: list[sqlite3.Row], target_id: str, *, param: str) -> int:

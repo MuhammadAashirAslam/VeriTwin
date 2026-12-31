@@ -393,23 +393,64 @@ def test_stripe_missing_object_error_parity_and_fidelity_hooks(
     live_stripe: LiveStripeServer,
 ) -> None:
     headers = {"Authorization": "Bearer sk_test_twin_depth_001"}
-    for path in (
-        "/v1/customers/cus_missing",
-        "/v1/products/prod_missing",
-        "/v1/prices/price_missing",
-        "/v1/payment_methods/pm_missing",
-        "/v1/checkout/sessions/cs_missing",
-        "/v1/payment_intents/pi_missing",
-        "/v1/charges/ch_missing",
-        "/v1/refunds/re_missing",
-        "/v1/subscriptions/sub_missing",
-        "/v1/events/evt_missing",
-    ):
+    expected_params = {
+        "/v1/customers/cus_missing": "id",
+        "/v1/products/prod_missing": "id",
+        "/v1/prices/price_missing": "id",
+        "/v1/payment_methods/pm_missing": "payment_method",
+        "/v1/checkout/sessions/cs_missing": "id",
+        "/v1/payment_intents/pi_missing": "intent",
+        "/v1/charges/ch_missing": "id",
+        "/v1/refunds/re_missing": "id",
+        "/v1/subscriptions/sub_missing": "id",
+        "/v1/events/evt_missing": "id",
+    }
+    for path, expected_param in expected_params.items():
         resp = httpx.get(f"{live_stripe.base_url}{path}", headers=headers)
         assert resp.status_code == 404, f"Expected 404 for {path}, got {resp.status_code}"
         err = resp.json()["error"]
         assert err["code"] == "resource_missing"
-        assert err["param"] == "id"
+        assert err["param"] == expected_param
+
+    # Missing PI/PM on mutations should use the same Stripe param names.
+    for method, path, expected_param in (
+        ("POST", "/v1/payment_intents/pi_missing", "intent"),
+        ("POST", "/v1/payment_intents/pi_missing/confirm", "intent"),
+        ("POST", "/v1/payment_intents/pi_missing/cancel", "intent"),
+        ("POST", "/v1/payment_methods/pm_missing/attach", "payment_method"),
+        ("POST", "/v1/payment_methods/pm_missing/detach", "payment_method"),
+    ):
+        resp = httpx.request(method, f"{live_stripe.base_url}{path}", headers=headers)
+        assert resp.status_code == 404
+        assert resp.json()["error"]["param"] == expected_param
+
+    # List endpoints clamp limit > 100 and reject non-integer limits with Stripe 400 JSON.
+    clamped = httpx.get(f"{live_stripe.base_url}/v1/customers?limit=101", headers=headers)
+    assert clamped.status_code == 200
+    bad_limit = httpx.get(f"{live_stripe.base_url}/v1/customers?limit=abc", headers=headers)
+    assert bad_limit.status_code == 400
+    assert bad_limit.json()["error"]["param"] == "limit"
+
+    # Checkout session rejects prices belonging to an inactive product.
+    inactive_prod = live_stripe.client.v1.products.create(
+        params={"name": "Archived Plan", "active": False}
+    )
+    inactive_price = live_stripe.client.v1.prices.create(
+        params={"product": inactive_prod.id, "currency": "usd", "unit_amount": 1200}
+    )
+    inactive_cs = httpx.post(
+        f"{live_stripe.base_url}/v1/checkout/sessions",
+        headers=headers,
+        data={
+            "mode": "payment",
+            "success_url": "https://example.com/ok",
+            "line_items[0][price]": inactive_price.id,
+            "line_items[0][quantity]": "1",
+        },
+    )
+    assert inactive_cs.status_code == 400
+    assert inactive_cs.json()["error"]["type"] == "invalid_request_error"
+    assert inactive_cs.json()["error"]["param"] == "line_items[0][price]"
 
     twin = live_stripe.twin
     unauth = twin.authenticate_request("GET", "/v1/products", {})
