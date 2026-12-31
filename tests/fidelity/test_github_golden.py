@@ -13,6 +13,8 @@ from tests.fidelity._comparator import (
     DEFAULT_VALUE_KEYS,
     PR_VALUE_KEYS,
     compare_case,
+    compare_shape,
+    shape_of,
     summarize_response,
 )
 from veritwin.server import ServerConfig, create_app
@@ -158,6 +160,14 @@ def test_github_twin_matches_offline_golden_recording(tmp_path: Path) -> None:
     assert post_issue.status_ok is True
     assert 'missing expected Link rel="deprecation"' not in post_issue.notes
     assert "deprecation" in cand_by_name["POST to issue (wrong method)"]["headers"]["link_rels"]
+    assert post_issue.coverage is not None and post_issue.coverage >= 80.0
+    assert "closed_by.login" in cand_by_name["POST to issue (wrong method)"]["shape"]
+
+    close_issue = next(c for c in comparisons if c.name == "close issue")
+    assert close_issue.coverage is not None and close_issue.coverage >= 80.0
+    assert "closed_by.login" in cand_by_name["close issue"]["shape"]
+    assert cand_by_name["reopen issue"]["shape"]["state_reason"] == ["string"]
+    assert cand_by_name["reopen issue"]["shape"]["closed_by"] == ["null"]
 
     # Empty reference shape (e.g. list PR reviews) must be flagged honestly, not scored 100%.
     pr_reviews = next(c for c in comparisons if c.name == "list PR reviews")
@@ -188,10 +198,10 @@ def test_github_twin_matches_offline_golden_recording(tmp_path: Path) -> None:
     measured = [c for c in comparisons if not c.empty_reference_shape and c.ref_status != 204]
     for comp in measured:
         assert comp.coverage is not None
-        assert comp.coverage >= 60.0, f"{comp.name}: {comp.coverage:.1f}% ({comp.notes})"
+        assert comp.coverage >= 75.0, f"{comp.name}: {comp.coverage:.1f}% ({comp.notes})"
 
     avg_cov = sum(c.coverage for c in measured if c.coverage is not None) / len(measured)
-    assert avg_cov >= 75.0, f"Average non-empty shape coverage too low: {avg_cov:.1f}%"
+    assert avg_cov >= 85.0, f"Average non-empty shape coverage too low: {avg_cov:.1f}%"
 
 
 def test_github_non_author_approval_and_token_formats(tmp_path: Path) -> None:
@@ -239,3 +249,39 @@ def test_github_non_author_approval_and_token_formats(tmp_path: Path) -> None:
             assert bad.status_code == 401, bad_token
             assert bad.json()["message"] == "Bad credentials"
             assert bad.json()["status"] == "401"
+
+
+def test_github_non_empty_pr_reviews_list_matches_golden_review_shape(tmp_path: Path) -> None:
+    golden = json.loads(_GOLDEN_PATH.read_text(encoding="utf-8"))
+    review_case = next(c for c in golden["cases"] if c["name"] == "comment review on PR")
+    expected_list_shape = {f"[].{key}": types for key, types in review_case["shape"].items()}
+
+    config = ServerConfig(
+        db_path=tmp_path / "state.db",
+        store_dir=tmp_path / "snapshots",
+        twins=("github",),
+        use_default_seeds=True,
+    )
+    app = create_app(config=config)
+
+    with TestClient(app) as client:
+        posted = client.post(
+            f"{_BASE_PREFIX}{_PR_REPO}/pulls/{_READY_PR}/reviews",
+            json={"event": "COMMENT", "body": "Non-empty review list check"},
+            headers={"Authorization": f"Bearer {_DEFAULT_TOKEN}"},
+        )
+        assert posted.status_code == 200
+
+        listed = client.get(
+            f"{_BASE_PREFIX}{_PR_REPO}/pulls/{_READY_PR}/reviews",
+            headers={"Authorization": f"Bearer {_DEFAULT_TOKEN}"},
+        )
+        assert listed.status_code == 200
+        reviews = listed.json()
+        assert isinstance(reviews, list) and len(reviews) >= 2
+
+    cand_shape = {k: sorted(v) for k, v in shape_of(reviews).items()}
+    coverage, problems = compare_shape(expected_list_shape, cand_shape)
+    type_mismatches = [p for p in problems if p.startswith("type ")]
+    assert not type_mismatches, f"Review list type mismatches: {type_mismatches}"
+    assert coverage >= 90.0, f"Review list shape coverage too low: {coverage:.1f}% ({problems})"
