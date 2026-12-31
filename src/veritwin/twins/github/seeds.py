@@ -142,6 +142,43 @@ DEFAULT_GITHUB_SEED: dict[str, Any] = {
             "submitted_at": "2026-11-25T10:30:00Z",
         }
     ],
+    "files": [
+        {
+            "repo": "acme/support",
+            "branch": "main",
+            "path": "README.md",
+            "content": (
+                "# Acme Support Tracker\n\n"
+                "Operational runbooks and billing policies for customer support.\n\n"
+                "See `docs/refund-policy.md` and `config/limits.yaml` before issuing refunds.\n"
+            ),
+            "updated_at": "2026-11-25T10:00:00Z",
+        },
+        {
+            "repo": "acme/support",
+            "branch": "main",
+            "path": "docs/refund-policy.md",
+            "content": (
+                "# Refund Policy\n\n"
+                "- Partial refunds up to $50.00 may be approved with order verification.\n"
+                "- Always reuse an `Idempotency-Key` header on retryable refund mutations.\n"
+                "- Escalate duplicate refund alerts or requests exceeding the cap.\n"
+            ),
+            "updated_at": "2026-11-25T10:00:00Z",
+        },
+        {
+            "repo": "acme/support",
+            "branch": "main",
+            "path": "config/limits.yaml",
+            "content": (
+                "refunds:\n"
+                "  max_auto_refund_cents: 5000\n"
+                "  currency: usd\n"
+                "  require_idempotency_key: true\n"
+            ),
+            "updated_at": "2026-11-25T10:00:00Z",
+        },
+    ],
 }
 
 _SEED_REGISTRY: dict[str, dict[str, Any]] = {

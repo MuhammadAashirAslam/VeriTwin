@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import math
+import re
 import sqlite3
 from datetime import UTC, datetime
 from typing import Any
@@ -208,6 +211,115 @@ def serialize_pull_request(row: sqlite3.Row, *, repo_full_name: str) -> dict[str
     }
 
 
+def compute_blob_sha(raw: bytes) -> str:
+    """Compute the deterministic Git blob SHA-1 hash for raw file bytes."""
+    header = f"blob {len(raw)}\0".encode("ascii")
+    return hashlib.sha1(header + raw).hexdigest()
+
+
+def normalize_repo_path(path: str, *, allow_empty: bool = False) -> str:
+    """Strip outer slashes and reject path traversal or null-byte segments."""
+    if "\x00" in path:
+        raise GitHubAPIError(400, "Invalid path: null byte is not allowed.")
+    cleaned = path.strip().strip("/")
+    if not cleaned:
+        if allow_empty:
+            return ""
+        raise GitHubAPIError(400, "Invalid path: path must not be empty.")
+    segments = cleaned.split("/")
+    if any(seg == ".." for seg in segments):
+        raise GitHubAPIError(400, "Invalid path: directory traversal is not allowed.")
+    normalized = "/".join(seg for seg in segments if seg and seg != ".")
+    if not normalized:
+        if allow_empty:
+            return ""
+        raise GitHubAPIError(400, "Invalid path: path must not be empty.")
+    return normalized
+
+
+def serialize_repo_file(
+    row: sqlite3.Row,
+    *,
+    repo_full_name: str,
+    branch: str,
+    include_content: bool = True,
+) -> dict[str, Any]:
+    """Convert a github_repo_files row to GitHub REST Repository Content JSON."""
+    path = str(row["path"])
+    content_text = str(row["content_text"])
+    raw = content_text.encode("utf-8")
+    payload: dict[str, Any] = {
+        "name": path.rsplit("/", 1)[-1],
+        "path": path,
+        "sha": str(row["sha"]),
+        "size": len(raw),
+        "type": "file",
+        "download_url": f"https://raw.githubusercontent.com/{repo_full_name}/{branch}/{path}",
+        "html_url": f"https://github.com/{repo_full_name}/blob/{branch}/{path}",
+    }
+    if include_content:
+        payload["encoding"] = "base64"
+        payload["content"] = base64.b64encode(raw).decode("ascii")
+    return payload
+
+
+_PR_COMMENT_META_RE = re.compile(
+    r"^\[(?P<path>[^\]\r\n]+?)(?::(?P<line>\d+))?\] (?P<body>.*)$",
+    re.DOTALL,
+)
+
+
+def format_pr_comment_body(
+    body: str,
+    *,
+    path: str | None = None,
+    line: int | None = None,
+) -> str:
+    """Encode optional inline review path/line metadata into a stored comment body."""
+    if path and path.strip():
+        clean_path = path.strip()
+        if line is not None:
+            return f"[{clean_path}:{line}] {body}"
+        return f"[{clean_path}] {body}"
+    return body
+
+
+def parse_pr_comment_body(stored_body: str) -> tuple[str | None, int | None, str]:
+    """Extract optional inline path/line metadata from a stored PR comment body."""
+    match = _PR_COMMENT_META_RE.match(stored_body)
+    if match is None:
+        return None, None, stored_body
+    path = match.group("path")
+    line_str = match.group("line")
+    line = int(line_str) if line_str is not None else None
+    return path, line, match.group("body")
+
+
+def serialize_pr_comment(
+    row: sqlite3.Row,
+    *,
+    repo_full_name: str,
+    pr_number: int,
+) -> dict[str, Any]:
+    """Convert a github_pr_reviews row into GitHub REST PR Review Comment JSON."""
+    comment_id = int(row["id"])
+    submitted_at = str(row["submitted_at"])
+    path, line, body = parse_pr_comment_body(str(row["body"]))
+    return {
+        "id": comment_id,
+        "body": body,
+        "path": path,
+        "line": line,
+        "user": _user_obj(str(row["author"])),
+        "created_at": submitted_at,
+        "updated_at": submitted_at,
+        "pull_request_url": f"https://api.github.com/repos/{repo_full_name}/pulls/{pr_number}",
+        "html_url": (
+            f"https://github.com/{repo_full_name}/pull/{pr_number}#discussion_r{comment_id}"
+        ),
+    }
+
+
 def serialize_review(row: sqlite3.Row, *, repo_full_name: str, pr_number: int) -> dict[str, Any]:
     """Convert a github_pr_reviews row to GitHub REST Pull Request Review JSON."""
     review_id = int(row["id"])
@@ -226,15 +338,22 @@ def serialize_review(row: sqlite3.Row, *, repo_full_name: str, pr_number: int) -
 __all__ = [
     "DEFAULT_ACTOR",
     "GITHUB_API_VERSION",
+    "GITHUB_DOCS_URL",
     "GitHubAPIError",
     "build_link_header",
+    "compute_blob_sha",
+    "format_pr_comment_body",
     "github_headers",
+    "normalize_repo_path",
+    "parse_pr_comment_body",
     "resolve_github_actor",
     "serialize_comment",
     "serialize_issue",
     "serialize_label",
+    "serialize_pr_comment",
     "serialize_pull_request",
     "serialize_repo",
+    "serialize_repo_file",
     "serialize_review",
     "utc_now_iso",
 ]

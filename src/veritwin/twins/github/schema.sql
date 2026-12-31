@@ -93,3 +93,17 @@ CREATE TABLE IF NOT EXISTS github_pr_reviews (
 
 CREATE INDEX IF NOT EXISTS idx_github_pr_reviews_pr
     ON github_pr_reviews (pr_id);
+
+CREATE TABLE IF NOT EXISTS github_repo_files (
+    id INTEGER PRIMARY KEY,
+    repo_id INTEGER NOT NULL REFERENCES github_repos (id) ON DELETE CASCADE,
+    branch TEXT NOT NULL DEFAULT 'main',
+    path TEXT NOT NULL,
+    content_text TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (repo_id, branch, path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_repo_files_repo_branch
+    ON github_repo_files (repo_id, branch);

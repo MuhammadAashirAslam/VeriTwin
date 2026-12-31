@@ -2,28 +2,36 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from veritwin.core.contracts import BaseTwin, MCPToolSpec, TwinMeta
 from veritwin.twins.github.models import (
     DEFAULT_ACTOR,
+    GITHUB_DOCS_URL,
     GitHubAPIError,
     build_link_header,
+    compute_blob_sha,
+    format_pr_comment_body,
     github_headers,
+    normalize_repo_path,
     resolve_github_actor,
     serialize_comment,
     serialize_issue,
     serialize_label,
+    serialize_pr_comment,
     serialize_pull_request,
     serialize_repo,
+    serialize_repo_file,
     serialize_review,
     utc_now_iso,
 )
@@ -38,6 +46,7 @@ GITHUB_TABLES: tuple[str, ...] = (
     "github_issue_comments",
     "github_pull_requests",
     "github_pr_reviews",
+    "github_repo_files",
 )
 
 
@@ -73,6 +82,30 @@ async def _parse_json_body(request: Request) -> dict[str, Any]:
     if not isinstance(decoded, dict):
         raise GitHubAPIError(400, "Request body should be a JSON object.")
     return decoded
+
+
+async def _parse_labels_payload(request: Request) -> list[str]:
+    """Parse GitHub issue label payloads accepting either {'labels': [...]} or [...]."""
+    raw = await request.body()
+    if not raw or not raw.strip():
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Issue", "field": "labels", "code": "missing_field"}],
+        )
+    try:
+        decoded = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise GitHubAPIError(400, f"Problems parsing JSON: {exc}") from exc
+    if isinstance(decoded, list):
+        return [str(item) for item in decoded]
+    if isinstance(decoded, dict) and isinstance(decoded.get("labels"), list):
+        return [str(item) for item in decoded["labels"]]
+    raise GitHubAPIError(
+        422,
+        "Validation Failed",
+        errors=[{"resource": "Issue", "field": "labels", "code": "invalid"}],
+    )
 
 
 def _next_issue_or_pr_number(conn: sqlite3.Connection, repo_id: int) -> int:
@@ -509,6 +542,32 @@ def _merge_pr_record(
     }
 
 
+def _mirror_comment_to_issue_if_exists(
+    conn: sqlite3.Connection,
+    repo_id: int,
+    number: int,
+    actor: str,
+    body: str,
+    now: str,
+) -> None:
+    """Mirror a non-empty PR review or comment onto a matching issue number if present."""
+    if not body.strip():
+        return
+    issue_row = conn.execute(
+        "SELECT id FROM github_issues WHERE repo_id = ? AND number = ?",
+        (repo_id, number),
+    ).fetchone()
+    if issue_row is None:
+        return
+    issue_id = int(issue_row["id"])
+    conn.execute(
+        "INSERT INTO github_issue_comments (issue_id, author, body, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (issue_id, actor, body, now, now),
+    )
+    conn.execute("UPDATE github_issues SET updated_at = ? WHERE id = ?", (now, issue_id))
+
+
 def _create_pr_review_record(
     conn: sqlite3.Connection,
     repo_row: sqlite3.Row,
@@ -525,13 +584,16 @@ def _create_pr_review_record(
             errors=[{"resource": "PullRequestReview", "field": "event", "code": "invalid"}],
         )
 
-    pr_row = _require_pr(conn, int(repo_row["id"]), pull_number)
+    repo_id = int(repo_row["id"])
+    pr_row = _require_pr(conn, repo_id, pull_number)
     now = utc_now_iso()
+    body = str(payload.get("body", ""))
     cursor = conn.execute(
         "INSERT INTO github_pr_reviews (pr_id, author, state, body, submitted_at) "
         "VALUES (?, ?, ?, ?, ?)",
-        (int(pr_row["id"]), actor, review_state, str(payload.get("body", "")), now),
+        (int(pr_row["id"]), actor, review_state, body, now),
     )
+    _mirror_comment_to_issue_if_exists(conn, repo_id, pull_number, actor, body, now)
     review_row = conn.execute(
         "SELECT * FROM github_pr_reviews WHERE id = ?",
         (cursor.lastrowid,),
@@ -541,6 +603,267 @@ def _create_pr_review_record(
         repo_full_name=str(repo_row["full_name"]),
         pr_number=pull_number,
     )
+
+
+def _create_pr_comment_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    pull_number: int,
+    actor: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    raw_body = payload.get("body")
+    if raw_body is None or not str(raw_body).strip():
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "PullRequestComment", "field": "body", "code": "missing_field"}],
+        )
+    body = str(raw_body)
+    raw_path = payload.get("path")
+    path = str(raw_path).strip() if raw_path is not None and str(raw_path).strip() else None
+    raw_line = payload.get("line")
+    line: int | None = None
+    if raw_line is not None:
+        try:
+            line = int(raw_line)
+        except (TypeError, ValueError) as exc:
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "PullRequestComment", "field": "line", "code": "invalid"}],
+            ) from exc
+
+    repo_id = int(repo_row["id"])
+    pr_row = _require_pr(conn, repo_id, pull_number)
+    now = utc_now_iso()
+    stored_body = format_pr_comment_body(body, path=path, line=line)
+    cursor = conn.execute(
+        "INSERT INTO github_pr_reviews (pr_id, author, state, body, submitted_at) "
+        "VALUES (?, ?, 'COMMENTED', ?, ?)",
+        (int(pr_row["id"]), actor, stored_body, now),
+    )
+    _mirror_comment_to_issue_if_exists(conn, repo_id, pull_number, actor, body, now)
+    comment_row = conn.execute(
+        "SELECT * FROM github_pr_reviews WHERE id = ?",
+        (cursor.lastrowid,),
+    ).fetchone()
+    return serialize_pr_comment(
+        comment_row,
+        repo_full_name=str(repo_row["full_name"]),
+        pr_number=pull_number,
+    )
+
+
+def _get_contents_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    file_path: str,
+    ref: str | None = None,
+) -> dict[str, Any] | list[dict[str, Any]]:
+    repo_id = int(repo_row["id"])
+    repo_full_name = str(repo_row["full_name"])
+    branch = ref.strip() if ref and ref.strip() else str(repo_row["default_branch"])
+    norm_path = normalize_repo_path(file_path, allow_empty=True)
+
+    if norm_path:
+        exact_row = conn.execute(
+            "SELECT * FROM github_repo_files WHERE repo_id = ? AND branch = ? AND path = ?",
+            (repo_id, branch, norm_path),
+        ).fetchone()
+        if exact_row is not None:
+            return serialize_repo_file(
+                exact_row,
+                repo_full_name=repo_full_name,
+                branch=branch,
+                include_content=True,
+            )
+
+    rows = conn.execute(
+        "SELECT * FROM github_repo_files WHERE repo_id = ? AND branch = ? ORDER BY path ASC",
+        (repo_id, branch),
+    ).fetchall()
+    prefix = f"{norm_path}/" if norm_path else ""
+    entries: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        row_path = str(row["path"])
+        if prefix and not row_path.startswith(prefix):
+            continue
+        remainder = row_path[len(prefix) :]
+        if not remainder:
+            continue
+        if "/" in remainder:
+            dir_name = remainder.split("/", 1)[0]
+            dir_path = f"{prefix}{dir_name}"
+            if dir_path not in entries:
+                dir_sha = hashlib.sha1(f"tree {branch}:{dir_path}".encode()).hexdigest()
+                entries[dir_path] = {
+                    "name": dir_name,
+                    "path": dir_path,
+                    "sha": dir_sha,
+                    "size": 0,
+                    "type": "dir",
+                    "download_url": None,
+                    "html_url": f"https://github.com/{repo_full_name}/tree/{branch}/{dir_path}",
+                }
+        else:
+            entries[row_path] = serialize_repo_file(
+                row,
+                repo_full_name=repo_full_name,
+                branch=branch,
+                include_content=False,
+            )
+
+    if not entries:
+        raise GitHubAPIError(404, "Not Found")
+    return [entries[key] for key in sorted(entries)]
+
+
+def _put_contents_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    file_path: str,
+    payload: dict[str, Any],
+) -> tuple[bool, dict[str, Any]]:
+    norm_path = normalize_repo_path(file_path, allow_empty=False)
+    raw_message = payload.get("message")
+    if not isinstance(raw_message, str) or not raw_message.strip():
+        raise GitHubAPIError(
+            422,
+            'Invalid request.\n\n"message" wasn\'t supplied.',
+            errors=[{"resource": "Content", "field": "message", "code": "missing_field"}],
+        )
+    message = raw_message.strip()
+
+    raw_content = payload.get("content")
+    if not isinstance(raw_content, str):
+        raise GitHubAPIError(
+            422,
+            'Invalid request.\n\n"content" wasn\'t supplied.',
+            errors=[{"resource": "Content", "field": "content", "code": "missing_field"}],
+        )
+    compact_b64 = "".join(raw_content.split())
+    try:
+        raw_bytes = base64.b64decode(compact_b64.encode("ascii"), validate=True)
+        content_text = raw_bytes.decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError, binascii.Error, ValueError) as exc:
+        raise GitHubAPIError(
+            422,
+            f"Validation Failed: content must be valid base64-encoded UTF-8 ({exc}).",
+            errors=[{"resource": "Content", "field": "content", "code": "invalid"}],
+        ) from exc
+
+    repo_id = int(repo_row["id"])
+    repo_full_name = str(repo_row["full_name"])
+    raw_branch = payload.get("branch")
+    branch = (
+        str(raw_branch).strip()
+        if raw_branch is not None and str(raw_branch).strip()
+        else str(repo_row["default_branch"])
+    )
+
+    existing = conn.execute(
+        "SELECT * FROM github_repo_files WHERE repo_id = ? AND branch = ? AND path = ?",
+        (repo_id, branch, norm_path),
+    ).fetchone()
+
+    now = utc_now_iso()
+    blob_sha = compute_blob_sha(raw_bytes)
+    if existing is not None:
+        current_sha = str(existing["sha"])
+        provided_sha = payload.get("sha")
+        if provided_sha is not None and str(provided_sha) != current_sha:
+            raise GitHubAPIError(409, f"{norm_path} does not match {current_sha}")
+        conn.execute(
+            "UPDATE github_repo_files SET content_text = ?, sha = ?, updated_at = ? WHERE id = ?",
+            (content_text, blob_sha, now, int(existing["id"])),
+        )
+        created = False
+    else:
+        conn.execute(
+            "INSERT INTO github_repo_files (repo_id, branch, path, content_text, sha, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (repo_id, branch, norm_path, content_text, blob_sha, now),
+        )
+        created = True
+
+    updated_row = conn.execute(
+        "SELECT * FROM github_repo_files WHERE repo_id = ? AND branch = ? AND path = ?",
+        (repo_id, branch, norm_path),
+    ).fetchone()
+    commit_sha = hashlib.sha256(
+        f"{repo_full_name}:{branch}:{norm_path}:{blob_sha}:{message}".encode()
+    ).hexdigest()[:40]
+    return created, {
+        "content": serialize_repo_file(
+            updated_row,
+            repo_full_name=repo_full_name,
+            branch=branch,
+            include_content=False,
+        ),
+        "commit": {
+            "sha": commit_sha,
+            "message": message,
+        },
+    }
+
+
+def _get_tree_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    tree_sha: str,
+    *,
+    recursive: bool,
+) -> dict[str, Any]:
+    branch = tree_sha.strip().strip("/")
+    if not branch:
+        raise GitHubAPIError(404, "Not Found")
+
+    repo_id = int(repo_row["id"])
+    rows = conn.execute(
+        "SELECT * FROM github_repo_files WHERE repo_id = ? AND branch = ? ORDER BY path ASC",
+        (repo_id, branch),
+    ).fetchall()
+    if not rows and branch != str(repo_row["default_branch"]):
+        raise GitHubAPIError(404, "Not Found")
+
+    tree_entries: list[dict[str, Any]] = []
+    seen_dirs: set[str] = set()
+    for row in rows:
+        path = str(row["path"])
+        raw_size = len(str(row["content_text"]).encode("utf-8"))
+        if recursive or "/" not in path:
+            tree_entries.append(
+                {
+                    "path": path,
+                    "mode": "100644",
+                    "type": "blob",
+                    "sha": str(row["sha"]),
+                    "size": raw_size,
+                }
+            )
+        else:
+            top_dir = path.split("/", 1)[0]
+            if top_dir not in seen_dirs:
+                seen_dirs.add(top_dir)
+                tree_entries.append(
+                    {
+                        "path": top_dir,
+                        "mode": "040000",
+                        "type": "tree",
+                        "sha": hashlib.sha1(f"tree {branch}:{top_dir}".encode()).hexdigest(),
+                    }
+                )
+
+    tree_digest_input = f"{branch}:" + ",".join(
+        f"{entry['path']}:{entry['sha']}" for entry in tree_entries
+    )
+    resolved_sha = hashlib.sha1(tree_digest_input.encode("utf-8")).hexdigest()
+    return {
+        "sha": resolved_sha,
+        "tree": tree_entries,
+        "truncated": False,
+    }
 
 
 def _resolve_repo_by_full_name(conn: sqlite3.Connection, full_name: str) -> sqlite3.Row:
@@ -569,6 +892,67 @@ class GitHubTwin(BaseTwin):
 
     def schema_sql(self) -> str:
         return _SCHEMA_PATH.read_text(encoding="utf-8")
+
+    def declared_stubs(self) -> tuple[tuple[str, str, str], ...]:
+        return (
+            (
+                "GET",
+                "/repos/*/*/actions/secrets",
+                "Repository secrets plaintext access is intentionally excluded",
+            ),
+            (
+                "GET",
+                "/repos/*/*/actions/runs",
+                "GitHub Actions runner logs are out of local twin scope",
+            ),
+        )
+
+    def absent_paths(self) -> tuple[tuple[str, str, str], ...]:
+        return (
+            (
+                "POST",
+                "/repos/*/*/issues/*",
+                "GitHub updates issues with PATCH, not POST",
+            ),
+            (
+                "*",
+                "/v1/*",
+                "Non-GitHub API path (did you target Stripe?)",
+            ),
+            (
+                "*",
+                "/api/*",
+                "Non-GitHub API path",
+            ),
+        )
+
+    def authenticate_request(
+        self,
+        method: str,
+        path: str,
+        headers: Mapping[str, str],
+    ) -> tuple[int, dict[str, Any]] | None:
+        auth_value: str | None = None
+        for key, value in headers.items():
+            if key.lower() == "authorization":
+                auth_value = value
+                break
+
+        if auth_value is None:
+            return None
+        if method.upper() == "GET" and path.startswith("/raw/") and not auth_value.strip():
+            return None
+        try:
+            resolve_github_actor(auth_value, required=True)
+        except GitHubAPIError:
+            return (
+                401,
+                {
+                    "message": "Bad credentials",
+                    "documentation_url": GITHUB_DOCS_URL,
+                },
+            )
+        return None
 
     def seed(self, conn: sqlite3.Connection, fixture: dict[str, Any]) -> None:
         now = utc_now_iso()
@@ -698,6 +1082,26 @@ class GitHubTwin(BaseTwin):
                     str(review["state"]).upper(),
                     str(review.get("body", "")),
                     str(review.get("submitted_at", now)),
+                ),
+            )
+
+        for file_item in fixture.get("files", []):
+            repo_row = _resolve_repo_by_full_name(conn, str(file_item["repo"]))
+            branch = str(file_item.get("branch", repo_row["default_branch"]))
+            file_path = normalize_repo_path(str(file_item["path"]))
+            content_text = str(file_item.get("content", file_item.get("content_text", "")))
+            sha = str(file_item.get("sha") or compute_blob_sha(content_text.encode("utf-8")))
+            conn.execute(
+                "INSERT OR REPLACE INTO github_repo_files "
+                "(repo_id, branch, path, content_text, sha, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    int(repo_row["id"]),
+                    branch,
+                    file_path,
+                    content_text,
+                    sha,
+                    str(file_item.get("updated_at", now)),
                 ),
             )
 
@@ -997,6 +1401,25 @@ class GitHubTwin(BaseTwin):
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
+        @router.get("/repos/{owner}/{repo}/issues/{issue_number}/labels")
+        async def list_issue_labels(
+            owner: str,
+            repo: str,
+            issue_number: int,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                issue_row = _require_issue(conn, int(repo_row["id"]), issue_number)
+                return _json_response(_fetch_issue_labels(conn, int(issue_row["id"])))
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
         @router.post("/repos/{owner}/{repo}/issues/{issue_number}/labels")
         async def add_issue_labels(
             owner: str,
@@ -1006,20 +1429,35 @@ class GitHubTwin(BaseTwin):
         ) -> JSONResponse:
             try:
                 resolve_github_actor(request.headers.get("authorization"), required=True)
-                payload = await _parse_json_body(request)
-                labels = payload.get("labels")
-                if not isinstance(labels, list):
-                    raise GitHubAPIError(
-                        422,
-                        "Validation Failed",
-                        errors=[{"resource": "Issue", "field": "labels", "code": "invalid"}],
-                    )
+                labels = await _parse_labels_payload(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
                 repo_id = int(repo_row["id"])
                 issue_row = _require_issue(conn, repo_id, issue_number)
                 issue_id = int(issue_row["id"])
-                _attach_labels(conn, repo_id, issue_id, [str(name) for name in labels])
+                _attach_labels(conn, repo_id, issue_id, labels)
+                conn.commit()
+                return _json_response(_fetch_issue_labels(conn, issue_id))
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.put("/repos/{owner}/{repo}/issues/{issue_number}/labels")
+        async def replace_issue_labels(
+            owner: str,
+            repo: str,
+            issue_number: int,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                labels = await _parse_labels_payload(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                repo_id = int(repo_row["id"])
+                issue_row = _require_issue(conn, repo_id, issue_number)
+                issue_id = int(issue_row["id"])
+                conn.execute("DELETE FROM github_issue_labels WHERE issue_id = ?", (issue_id,))
+                _attach_labels(conn, repo_id, issue_id, labels)
                 conn.commit()
                 return _json_response(_fetch_issue_labels(conn, issue_id))
             except GitHubAPIError as exc:
@@ -1302,6 +1740,165 @@ class GitHubTwin(BaseTwin):
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
+        @router.get("/repos/{owner}/{repo}/pulls/{pull_number}/comments")
+        async def list_pr_comments(
+            owner: str,
+            repo: str,
+            pull_number: int,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                pr_row = _require_pr(conn, int(repo_row["id"]), pull_number)
+                rows = conn.execute(
+                    "SELECT * FROM github_pr_reviews "
+                    "WHERE pr_id = ? AND state = 'COMMENTED' AND body != '' "
+                    "ORDER BY id ASC",
+                    (int(pr_row["id"]),),
+                ).fetchall()
+                repo_full_name = str(repo_row["full_name"])
+                return _json_response(
+                    [
+                        serialize_pr_comment(
+                            r, repo_full_name=repo_full_name, pr_number=pull_number
+                        )
+                        for r in rows
+                    ]
+                )
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.post("/repos/{owner}/{repo}/pulls/{pull_number}/comments")
+        async def create_pr_comment(
+            owner: str,
+            repo: str,
+            pull_number: int,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                actor = resolve_github_actor(request.headers.get("authorization"), required=True)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                comment_obj = _create_pr_comment_record(conn, repo_row, pull_number, actor, payload)
+                conn.commit()
+                return _json_response(comment_obj, status_code=201)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.get("/repos/{owner}/{repo}/contents")
+        async def get_repo_root_contents(
+            owner: str,
+            repo: str,
+            request: Request,
+            ref: str | None = None,
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                return _json_response(_get_contents_record(conn, repo_row, "", ref))
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.get("/repos/{owner}/{repo}/contents/{file_path:path}")
+        async def get_repo_contents(
+            owner: str,
+            repo: str,
+            file_path: str,
+            request: Request,
+            ref: str | None = None,
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                return _json_response(_get_contents_record(conn, repo_row, file_path, ref))
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.put("/repos/{owner}/{repo}/contents/{file_path:path}")
+        async def put_repo_contents(
+            owner: str,
+            repo: str,
+            file_path: str,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                created, result = _put_contents_record(conn, repo_row, file_path, payload)
+                conn.commit()
+                return _json_response(result, status_code=201 if created else 200)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.get("/repos/{owner}/{repo}/git/trees/{tree_sha:path}")
+        async def get_git_tree(
+            owner: str,
+            repo: str,
+            tree_sha: str,
+            request: Request,
+            recursive: str | None = None,
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                is_recursive = (recursive or "").strip().lower() in {"1", "true", "yes"}
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                return _json_response(
+                    _get_tree_record(conn, repo_row, tree_sha, recursive=is_recursive)
+                )
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.get("/raw/{owner}/{repo}/{ref}/{file_path:path}")
+        async def get_raw_file(
+            owner: str,
+            repo: str,
+            ref: str,
+            file_path: str,
+            request: Request,
+        ) -> Response:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                norm_path = normalize_repo_path(file_path, allow_empty=False)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                row = conn.execute(
+                    "SELECT content_text FROM github_repo_files "
+                    "WHERE repo_id = ? AND branch = ? AND path = ?",
+                    (int(repo_row["id"]), ref, norm_path),
+                ).fetchone()
+                if row is None:
+                    raise GitHubAPIError(404, "Not Found")
+                return PlainTextResponse(
+                    content=str(row["content_text"]),
+                    media_type="text/plain; charset=utf-8",
+                    headers=github_headers(),
+                )
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
         return router
 
     def mcp_tools(self) -> list[MCPToolSpec]:
@@ -1434,6 +2031,51 @@ class GitHubTwin(BaseTwin):
             result = _merge_pr_record(conn, repo_row, int(args["pull_number"]), args)
             conn.commit()
             return result
+
+        async def get_file_contents(
+            conn: sqlite3.Connection,
+            args: dict[str, Any],
+        ) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            ref = str(args["ref"]) if args.get("ref") is not None else None
+            result = _get_contents_record(conn, repo_row, str(args.get("path", "")), ref)
+            if isinstance(result, list):
+                return {"type": "dir", "entries": result}
+            return result
+
+        async def put_file_contents(
+            conn: sqlite3.Connection,
+            args: dict[str, Any],
+        ) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            _, result = _put_contents_record(conn, repo_row, str(args["path"]), args)
+            conn.commit()
+            return result
+
+        async def get_tree(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            tree_sha = str(args.get("tree_sha") or repo_row["default_branch"])
+            recursive = bool(args.get("recursive", False))
+            return _get_tree_record(conn, repo_row, tree_sha, recursive=recursive)
+
+        async def add_issue_labels_tool(
+            conn: sqlite3.Connection,
+            args: dict[str, Any],
+        ) -> dict[str, Any]:
+            repo_row = _require_repo(conn, str(args["owner"]), str(args["repo"]), authorized=True)
+            repo_id = int(repo_row["id"])
+            issue_row = _require_issue(conn, repo_id, int(args["issue_number"]))
+            issue_id = int(issue_row["id"])
+            raw_labels = args.get("labels")
+            if not isinstance(raw_labels, list):
+                raise GitHubAPIError(
+                    422,
+                    "Validation Failed",
+                    errors=[{"resource": "Issue", "field": "labels", "code": "invalid"}],
+                )
+            _attach_labels(conn, repo_id, issue_id, [str(name) for name in raw_labels])
+            conn.commit()
+            return {"labels": _fetch_issue_labels(conn, issue_id)}
 
         return [
             MCPToolSpec(
@@ -1609,6 +2251,71 @@ class GitHubTwin(BaseTwin):
                 handler=merge_pull_request,
                 mutates_state=True,
                 requires_elicitation=True,
+            ),
+            MCPToolSpec(
+                name="github_get_file_contents",
+                description="Retrieve a file (base64) or directory listing from a repository.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "path": {"type": "string"},
+                        "ref": {"type": "string"},
+                    },
+                    "required": ["owner", "repo", "path"],
+                },
+                handler=get_file_contents,
+            ),
+            MCPToolSpec(
+                name="github_put_file_contents",
+                description="Create or update a repository file using base64-encoded content.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "path": {"type": "string"},
+                        "message": {"type": "string"},
+                        "content": {"type": "string"},
+                        "branch": {"type": "string"},
+                        "sha": {"type": "string"},
+                    },
+                    "required": ["owner", "repo", "path", "message", "content"],
+                },
+                handler=put_file_contents,
+                mutates_state=True,
+            ),
+            MCPToolSpec(
+                name="github_get_tree",
+                description="Retrieve the Git tree (top-level or recursive) for a branch or ref.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "tree_sha": {"type": "string"},
+                        "recursive": {"type": "boolean"},
+                    },
+                    "required": ["owner", "repo"],
+                },
+                handler=get_tree,
+            ),
+            MCPToolSpec(
+                name="github_add_issue_labels",
+                description="Add labels to an issue, auto-creating missing repository labels.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"},
+                        "issue_number": {"type": "integer"},
+                        "labels": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["owner", "repo", "issue_number", "labels"],
+                },
+                handler=add_issue_labels_tool,
+                mutates_state=True,
             ),
         ]
 

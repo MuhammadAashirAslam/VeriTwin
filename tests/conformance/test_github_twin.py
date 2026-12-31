@@ -21,7 +21,7 @@ def test_github_twin_passes_conformance_suite() -> None:
     assert report.twin_name == "github"
     assert "plugin_isolation" in report.checks_passed
     assert "seed_integrity" in report.checks_passed
-    assert report.tool_count == 11
+    assert report.tool_count == 15
     assert report.route_count >= 20
 
 
