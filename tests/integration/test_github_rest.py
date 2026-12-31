@@ -370,3 +370,55 @@ async def test_github_invalid_int_params_return_github_envelopes(
     assert bad_pr_patch.status_code == 422
     assert "detail" not in bad_pr_patch.json()
     assert bad_pr_patch.json()["status"] == "422"
+
+
+async def test_github_update_issue_validation_rejects_bad_types(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "Bearer actor:maintainer"}
+
+    created = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Original title", "body": "Original body", "assignee": "alice"},
+        headers=auth,
+    )
+    assert created.status_code == 201
+    issue_num = created.json()["number"]
+
+    bad_payloads: list[dict[str, object]] = [
+        {"title": None},
+        {"title": "   "},
+        {"title": 123},
+        {"body": ["bad"]},
+        {"assignee": ["a"]},
+        {"assignee": {"login": "x"}},
+        {"state": None},
+        {"state": 1},
+        {"labels": [123]},
+    ]
+    for payload in bad_payloads:
+        resp = await client.patch(
+            f"/github/repos/acme/support/issues/{issue_num}",
+            json=payload,
+            headers=auth,
+        )
+        assert resp.status_code == 422, f"{payload} -> {resp.status_code}: {resp.text}"
+        assert resp.json()["status"] == "422"
+
+    # Original fields must remain untouched (no coercion to "None").
+    fetched = await client.get(f"/github/repos/acme/support/issues/{issue_num}")
+    assert fetched.status_code == 200
+    assert fetched.json()["title"] == "Original title"
+    assert fetched.json()["body"] == "Original body"
+    assert fetched.json()["assignee"]["login"] == "alice"
+
+    # Explicit null clears body to "" and assignee to None.
+    cleared = await client.patch(
+        f"/github/repos/acme/support/issues/{issue_num}",
+        json={"body": None, "assignee": None},
+        headers=auth,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["body"] == ""
+    assert cleared.json()["assignee"] is None

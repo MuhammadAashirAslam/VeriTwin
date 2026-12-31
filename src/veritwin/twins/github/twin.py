@@ -298,6 +298,32 @@ def _create_repo_record(
     return serialize_repo(row)
 
 
+def _extract_label_names(raw_labels: Any, *, resource: str = "Issue") -> list[str]:
+    if not isinstance(raw_labels, list):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": resource, "field": "labels", "code": "invalid"}],
+        )
+    names: list[str] = []
+    for item in raw_labels:
+        if isinstance(item, str):
+            stripped = item.strip()
+            if stripped:
+                names.append(stripped)
+        elif isinstance(item, dict) and isinstance(item.get("name"), str):
+            stripped = item["name"].strip()
+            if stripped:
+                names.append(stripped)
+        else:
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": resource, "field": "labels", "code": "invalid"}],
+            )
+    return names
+
+
 def _create_issue_record(
     conn: sqlite3.Connection,
     repo_row: sqlite3.Row,
@@ -327,13 +353,9 @@ def _create_issue_record(
             "Validation Failed",
             errors=[{"resource": "Issue", "field": "assignee", "code": "invalid"}],
         )
-    raw_labels = payload.get("labels")
-    if raw_labels is not None and not isinstance(raw_labels, list):
-        raise GitHubAPIError(
-            422,
-            "Validation Failed",
-            errors=[{"resource": "Issue", "field": "labels", "code": "invalid"}],
-        )
+    label_names: list[str] | None = None
+    if "labels" in payload and payload["labels"] is not None:
+        label_names = _extract_label_names(payload["labels"], resource="Issue")
     repo_id = int(repo_row["id"])
     number = _next_issue_or_pr_number(conn, repo_id)
     now = utc_now_iso()
@@ -354,8 +376,8 @@ def _create_issue_record(
         ),
     )
     issue_id = int(cursor.lastrowid or 0)
-    if isinstance(raw_labels, list):
-        _attach_labels(conn, repo_id, issue_id, [str(item) for item in raw_labels])
+    if label_names:
+        _attach_labels(conn, repo_id, issue_id, label_names)
     row = conn.execute("SELECT * FROM github_issues WHERE id = ?", (issue_id,)).fetchone()
     return _serialize_issue_row(conn, row, str(repo_row["full_name"]))
 
@@ -370,15 +392,61 @@ def _update_issue_record(
     row = _require_issue(conn, repo_id, issue_number)
     issue_id = int(row["id"])
 
-    title = str(payload["title"]).strip() if "title" in payload else str(row["title"])
-    body = str(payload["body"]) if "body" in payload else str(row["body"])
-    assignee = payload["assignee"] if "assignee" in payload else row["assignee"]
+    if "title" in payload:
+        raw_title = payload["title"]
+        if not isinstance(raw_title, str) or not raw_title.strip():
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Issue", "field": "title", "code": "invalid"}],
+            )
+        title = raw_title.strip()
+    else:
+        title = str(row["title"])
+
+    if "body" in payload:
+        raw_body = payload["body"]
+        if raw_body is None:
+            body = ""
+        elif isinstance(raw_body, str):
+            body = raw_body
+        else:
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Issue", "field": "body", "code": "invalid"}],
+            )
+    else:
+        body = str(row["body"])
+
+    if "assignee" in payload:
+        raw_assignee = payload["assignee"]
+        if raw_assignee is None:
+            assignee: str | None = None
+        elif isinstance(raw_assignee, str):
+            assignee = raw_assignee.strip() or None
+        else:
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Issue", "field": "assignee", "code": "invalid"}],
+            )
+    else:
+        assignee = row["assignee"]
+
     state = str(row["state"])
     closed_at = row["closed_at"]
     now = utc_now_iso()
 
     if "state" in payload:
-        new_state = str(payload["state"]).lower()
+        raw_state = payload["state"]
+        if not isinstance(raw_state, str):
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Issue", "field": "state", "code": "invalid"}],
+            )
+        new_state = raw_state.lower()
         if new_state not in {"open", "closed"}:
             raise GitHubAPIError(
                 422,
@@ -388,6 +456,10 @@ def _update_issue_record(
         state = new_state
         closed_at = now if new_state == "closed" else None
 
+    label_names: list[str] | None = None
+    if "labels" in payload:
+        label_names = _extract_label_names(payload["labels"], resource="Issue")
+
     conn.execute(
         "UPDATE github_issues "
         "SET title = ?, body = ?, state = ?, assignee = ?, updated_at = ?, closed_at = ? "
@@ -395,16 +467,9 @@ def _update_issue_record(
         (title, body, state, assignee, now, closed_at, issue_id),
     )
 
-    if "labels" in payload:
-        raw_labels = payload["labels"]
-        if not isinstance(raw_labels, list):
-            raise GitHubAPIError(
-                422,
-                "Validation Failed",
-                errors=[{"resource": "Issue", "field": "labels", "code": "invalid"}],
-            )
+    if label_names is not None:
         conn.execute("DELETE FROM github_issue_labels WHERE issue_id = ?", (issue_id,))
-        _attach_labels(conn, repo_id, issue_id, [str(item) for item in raw_labels])
+        _attach_labels(conn, repo_id, issue_id, label_names)
 
     updated = conn.execute("SELECT * FROM github_issues WHERE id = ?", (issue_id,)).fetchone()
     return _serialize_issue_row(conn, updated, str(repo_row["full_name"]))
@@ -2371,14 +2436,8 @@ class GitHubTwin(BaseTwin):
             repo_id = int(repo_row["id"])
             issue_row = _require_issue(conn, repo_id, int(args["issue_number"]))
             issue_id = int(issue_row["id"])
-            raw_labels = args.get("labels")
-            if not isinstance(raw_labels, list):
-                raise GitHubAPIError(
-                    422,
-                    "Validation Failed",
-                    errors=[{"resource": "Issue", "field": "labels", "code": "invalid"}],
-                )
-            _attach_labels(conn, repo_id, issue_id, [str(name) for name in raw_labels])
+            label_names = _extract_label_names(args.get("labels"), resource="Issue")
+            _attach_labels(conn, repo_id, issue_id, label_names)
             conn.commit()
             return {
                 "labels": _fetch_issue_labels(
