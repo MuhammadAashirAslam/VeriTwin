@@ -16,6 +16,7 @@ from veritwin.core.chaos import (
     ChaosMiddleware,
     ChaosRule,
     ChaosTriggerEvent,
+    RateLimitRule,
     mutate_json_path,
 )
 from veritwin.core.contracts import (
@@ -37,6 +38,13 @@ from veritwin.core.diff import (
     SQLiteRowDiffEngine,
     StateDiff,
     matches_where,
+)
+from veritwin.core.fidelity import (
+    StubTelemetryStore,
+    attach_fidelity_fallback,
+    extract_twin_routes,
+    match_method_pattern,
+    match_path_pattern,
 )
 from veritwin.core.journal import (
     BoundaryEnvelope,
@@ -81,6 +89,20 @@ from veritwin.core.snapshot import (
     SQLiteSnapshotStore,
     configure_sqlite_connection,
 )
+from veritwin.core.webhooks import (
+    WebhookDeliveryRecord,
+    WebhookDispatcher,
+    WebhookMiddleware,
+    WebhookSender,
+    WebhookSigningScheme,
+    WebhookSubscription,
+    sign_github_webhook,
+    sign_slack_webhook,
+    sign_stripe_webhook,
+    verify_github_webhook,
+    verify_slack_webhook,
+    verify_stripe_webhook,
+)
 
 __all__ = [
     "DEFAULT_BRANCH",
@@ -119,6 +141,7 @@ __all__ = [
     "MCPSession",
     "MCPToolHandler",
     "MCPToolSpec",
+    "RateLimitRule",
     "ReplayEngine",
     "ReplayPlan",
     "ReplayResult",
@@ -132,16 +155,33 @@ __all__ = [
     "SnapshotHandle",
     "SnapshotNotFoundError",
     "StateDiff",
+    "StubTelemetryStore",
     "TwinAlreadyRegisteredError",
     "TwinConflictError",
     "TwinMeta",
     "TwinNotFoundError",
     "TwinRegistry",
     "TwinRegistryError",
+    "WebhookDeliveryRecord",
+    "WebhookDispatcher",
+    "WebhookMiddleware",
+    "WebhookSender",
+    "WebhookSigningScheme",
+    "WebhookSubscription",
+    "attach_fidelity_fallback",
     "configure_sqlite_connection",
     "default_registry",
     "export_envelopes_to_atif",
+    "extract_twin_routes",
+    "match_method_pattern",
+    "match_path_pattern",
     "matches_where",
     "mutate_json_path",
+    "sign_github_webhook",
+    "sign_slack_webhook",
+    "sign_stripe_webhook",
     "validate_atif_file",
+    "verify_github_webhook",
+    "verify_slack_webhook",
+    "verify_stripe_webhook",
 ]

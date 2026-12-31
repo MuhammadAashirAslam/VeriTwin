@@ -6,11 +6,13 @@ import asyncio
 import copy
 import fnmatch
 import json
+import math
 import random
 import re
 import threading
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -22,7 +24,12 @@ type ChaosActionType = Literal[
     "latency_ms",
     "truncate_bytes",
     "mutate_response_field",
+    "commit_then_fail",
 ]
+
+_POST_ACTION_TYPES: frozenset[ChaosActionType] = frozenset(
+    {"mutate_response_field", "truncate_bytes", "commit_then_fail"}
+)
 
 _PATH_SEGMENT_RE = re.compile(r"([A-Za-z0-9_$-]+|\*|\[\*\]|\[\d+\])")
 _INDEX_RE = re.compile(r"^\[(\d+)\]$")
@@ -65,6 +72,26 @@ class ChaosRule(BaseModel):
     enabled: bool = True
     match: ChaosMatch = Field(default_factory=ChaosMatch)
     action: ChaosAction
+
+
+class RateLimitRule(BaseModel):
+    """Sliding-window HTTP 429 rate-limit rule with optional exponential penalty backoff."""
+
+    id: str = Field(min_length=1)
+    enabled: bool = True
+    service: str | None = None
+    limit: int = Field(ge=1)
+    window_seconds: float = Field(default=60.0, gt=0)
+    retry_after: int = Field(default=1, ge=1)
+    penalty_seconds: float = Field(default=0.0, ge=0.0)
+    max_penalty_seconds: float = Field(default=0.0, ge=0.0)
+
+
+@dataclass(slots=True)
+class _RateLimitState:
+    timestamps: list[float] = field(default_factory=list)
+    cooldown_until: float = 0.0
+    violations: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,11 +316,37 @@ class ChaosEngine:
         rules: Sequence[ChaosRule] | None = None,
         *,
         seed: int | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._lock = threading.Lock()
         self._rules: list[ChaosRule] = list(rules) if rules else []
         self._counters: dict[str, int] = {}
+        self._rate_limits: list[RateLimitRule] = []
+        self._rate_states: dict[str, _RateLimitState] = {}
         self._rng = random.Random(seed)
+        self._clock: Callable[[], float] = clock if clock is not None else time.time
+
+    def list_rate_limits(self) -> list[RateLimitRule]:
+        with self._lock:
+            return list(self._rate_limits)
+
+    def set_rate_limits(self, rules: Sequence[RateLimitRule]) -> None:
+        with self._lock:
+            self._rate_limits = list(rules)
+            self._rate_states.clear()
+
+    def add_rate_limit(self, rule: RateLimitRule) -> None:
+        with self._lock:
+            self._rate_limits = [r for r in self._rate_limits if r.id != rule.id]
+            self._rate_limits.append(rule)
+            self._rate_states.pop(rule.id, None)
+
+    def remove_rate_limit(self, rule_id: str) -> bool:
+        with self._lock:
+            before = len(self._rate_limits)
+            self._rate_limits = [r for r in self._rate_limits if r.id != rule_id]
+            self._rate_states.pop(rule_id, None)
+            return len(self._rate_limits) < before
 
     def set_rules(self, rules: Sequence[ChaosRule]) -> None:
         with self._lock:
@@ -321,6 +374,7 @@ class ChaosEngine:
     def reset_counters(self) -> None:
         with self._lock:
             self._counters.clear()
+            self._rate_states.clear()
 
     def list_rules(self) -> list[ChaosRule]:
         with self._lock:
@@ -472,7 +526,7 @@ class ChaosEngine:
                         )
                     )
                     break
-                elif action.type in {"mutate_response_field", "truncate_bytes"}:
+                elif action.type in _POST_ACTION_TYPES:
                     post_calls.append(MatchedRuleCall(rule=rule, call_number=call_number))
 
         return PreChaosDecision(
@@ -485,14 +539,206 @@ class ChaosEngine:
             events=tuple(events),
         )
 
-    def evaluate_pre_rest(self, service: str, method: str, path: str) -> PreChaosDecision:
+    def _check_rate_limits(
+        self,
+        *,
+        service: str,
+        target: str,
+        now: float,
+    ) -> PreChaosDecision | None:
+        with self._lock:
+            for rule in self._rate_limits:
+                if not rule.enabled:
+                    continue
+                if rule.service is not None and rule.service.lower() != service.lower():
+                    continue
+
+                state = self._rate_states.setdefault(rule.id, _RateLimitState())
+                if state.cooldown_until > 0.0:
+                    if now < state.cooldown_until:
+                        if rule.penalty_seconds > 0.0:
+                            state.violations += 1
+                            penalty = rule.penalty_seconds * (1.5 ** (state.violations - 1))
+                            if rule.max_penalty_seconds > 0.0:
+                                penalty = min(rule.max_penalty_seconds, penalty)
+                            state.cooldown_until = now + penalty
+                            remaining = max(0.0, state.cooldown_until - now)
+                            retry_after = max(1, math.ceil(remaining))
+                            reset_ts = math.ceil(state.cooldown_until)
+                            penalty_val = round(penalty, 3)
+                        else:
+                            remaining = max(0.0, state.cooldown_until - now)
+                            retry_after = max(rule.retry_after, math.ceil(remaining))
+                            reset_ts = math.ceil(state.cooldown_until)
+                            penalty_val = 0.0
+
+                        headers = {
+                            "Retry-After": str(retry_after),
+                            "X-RateLimit-Limit": str(rule.limit),
+                            "X-RateLimit-Remaining": "0",
+                            "X-RateLimit-Reset": str(reset_ts),
+                            "X-VeriTwin-Rate-Limited": "true",
+                            "X-VeriTwin-Rate-Penalty": str(penalty_val),
+                        }
+                        body = {
+                            "error": {
+                                "type": "rate_limit_error",
+                                "rule_id": rule.id,
+                                "message": (
+                                    f"Rate limit exceeded ({rule.id}). Retry after {retry_after}s."
+                                ),
+                            }
+                        }
+                        event = ChaosTriggerEvent(
+                            rule_id=rule.id,
+                            action_type="http_error",
+                            protocol="rest",
+                            target=target,
+                            call_number=state.violations,
+                            details={
+                                "status_code": 429,
+                                "rate_limited": True,
+                                "retry_after": retry_after,
+                                "penalty_seconds": penalty_val,
+                                "violations": state.violations,
+                            },
+                        )
+                        return PreChaosDecision(
+                            short_circuit_status=429,
+                            short_circuit_headers=headers,
+                            short_circuit_body=body,
+                            events=(event,),
+                        )
+                    # Cooldown has elapsed: clear sliding window and reset violation count.
+                    state.timestamps.clear()
+                    state.violations = 0
+                    state.cooldown_until = 0.0
+
+                state.timestamps = [t for t in state.timestamps if (now - t) < rule.window_seconds]
+                if len(state.timestamps) >= rule.limit:
+                    state.violations += 1
+                    if rule.penalty_seconds > 0.0:
+                        penalty = rule.penalty_seconds * (1.5 ** (state.violations - 1))
+                        if rule.max_penalty_seconds > 0.0:
+                            penalty = min(rule.max_penalty_seconds, penalty)
+                        state.cooldown_until = now + penalty
+                        retry_after = max(1, math.ceil(penalty))
+                        reset_ts = math.ceil(state.cooldown_until)
+                        penalty_val = round(penalty, 3)
+                    else:
+                        retry_after = rule.retry_after
+                        oldest = state.timestamps[0] if state.timestamps else now
+                        reset_ts = math.ceil(max(now + retry_after, oldest + rule.window_seconds))
+                        penalty_val = 0.0
+
+                    headers = {
+                        "Retry-After": str(retry_after),
+                        "X-RateLimit-Limit": str(rule.limit),
+                        "X-RateLimit-Remaining": "0",
+                        "X-RateLimit-Reset": str(reset_ts),
+                        "X-VeriTwin-Rate-Limited": "true",
+                        "X-VeriTwin-Rate-Penalty": str(penalty_val),
+                    }
+                    body = {
+                        "error": {
+                            "type": "rate_limit_error",
+                            "rule_id": rule.id,
+                            "message": (
+                                f"Rate limit exceeded ({rule.id}). Retry after {retry_after}s."
+                            ),
+                        }
+                    }
+                    event = ChaosTriggerEvent(
+                        rule_id=rule.id,
+                        action_type="http_error",
+                        protocol="rest",
+                        target=target,
+                        call_number=state.violations,
+                        details={
+                            "status_code": 429,
+                            "rate_limited": True,
+                            "retry_after": retry_after,
+                            "penalty_seconds": penalty_val,
+                            "violations": state.violations,
+                        },
+                    )
+                    return PreChaosDecision(
+                        short_circuit_status=429,
+                        short_circuit_headers=headers,
+                        short_circuit_body=body,
+                        events=(event,),
+                    )
+
+                state.timestamps.append(now)
+        return None
+
+    def evaluate_pre_rest(
+        self,
+        service: str,
+        method: str,
+        path: str,
+        *,
+        now: float | None = None,
+    ) -> PreChaosDecision:
+        target = f"{method.upper()} {path}"
+        current_time = self._clock() if now is None else now
+        rate_decision = self._check_rate_limits(
+            service=service,
+            target=target,
+            now=current_time,
+        )
+        if rate_decision is not None:
+            return rate_decision
         return self._evaluate_pre(
             protocol="rest",
             service=service,
-            target=f"{method.upper()} {path}",
+            target=target,
             method=method,
             path=path,
         )
+
+    def evaluate_commit_then_fail(
+        self,
+        *,
+        method: str,
+        path: str,
+        status_code: int,
+        matched_calls: Sequence[MatchedRuleCall],
+    ) -> tuple[int, dict[str, str], bytes, ChaosTriggerEvent] | None:
+        """Apply the first matching ``commit_then_fail`` rule after a 2xx downstream commit."""
+        if not (200 <= status_code < 300):
+            return None
+        target = f"{method.upper()} {path}"
+        for item in matched_calls:
+            action = item.rule.action
+            if action.type != "commit_then_fail":
+                continue
+            body_obj = (
+                copy.deepcopy(action.body)
+                if action.body is not None
+                else {
+                    "error": "committed_but_failed",
+                    "rule_id": item.rule.id,
+                    "message": "Mutation committed to twin state, but upstream response failed.",
+                }
+            )
+            payload_bytes = json.dumps(body_obj).encode("utf-8")
+            headers = dict(action.headers)
+            headers["X-VeriTwin-Fault"] = "commit_then_fail"
+            headers["X-VeriTwin-Fault-Rule"] = item.rule.id
+            event = ChaosTriggerEvent(
+                rule_id=item.rule.id,
+                action_type="commit_then_fail",
+                protocol="rest",
+                target=target,
+                call_number=item.call_number,
+                details={
+                    "original_status": status_code,
+                    "injected_status": action.status_code,
+                },
+            )
+            return action.status_code, headers, payload_bytes, event
+        return None
 
     def evaluate_pre_mcp(self, service: str, tool_name: str) -> PreChaosDecision:
         return self._evaluate_pre(
@@ -698,6 +944,34 @@ class ChaosMiddleware:
 
         await self.app(scope, receive, capture_send)
 
+        original_status = int(start_message.get("status", 200))
+        ctf_result = self.engine.evaluate_commit_then_fail(
+            method=method,
+            path=path,
+            status_code=original_status,
+            matched_calls=decision.matched_post_calls,
+        )
+        if ctf_result is not None:
+            fail_status, fail_headers, fail_bytes, ctf_event = ctf_result
+            chaos_records.append(ctf_event.to_dict())
+            state["veritwin_chaos_events"] = chaos_records
+            scope["veritwin.committed_but_failed"] = True
+            scope["veritwin.committed_status"] = original_status
+
+            out_headers: list[tuple[bytes, bytes]] = [(b"content-type", b"application/json")]
+            for key, val in fail_headers.items():
+                out_headers.append((key.lower().encode("latin-1"), val.encode("latin-1")))
+            out_headers = _replace_content_length(out_headers, len(fail_bytes))
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": fail_status,
+                    "headers": out_headers,
+                }
+            )
+            await send({"type": "http.response.body", "body": fail_bytes, "more_body": False})
+            return
+
         raw_headers: list[tuple[bytes, bytes]] = list(start_message.get("headers", []))
         content_type: str | None = None
         for key, val in raw_headers:
@@ -732,5 +1006,6 @@ __all__ = [
     "ChaosTriggerEvent",
     "MatchedRuleCall",
     "PreChaosDecision",
+    "RateLimitRule",
     "mutate_json_path",
 ]

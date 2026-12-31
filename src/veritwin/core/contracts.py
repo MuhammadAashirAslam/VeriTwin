@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -120,6 +120,26 @@ class BaseTwin(ABC):
     @abstractmethod
     def mcp_tools(self) -> list[MCPToolSpec]:
         """Return typed MCP tool specifications backed by the same SQLite tables."""
+
+    def declared_stubs(self) -> tuple[tuple[str, str, str], ...]:
+        """Return ``(method, path_pattern, reason)`` entries for intentionally stubbed routes."""
+        return ()
+
+    def absent_paths(self) -> tuple[tuple[str, str, str], ...]:
+        """Return ``(method, path_pattern, reason)`` entries that must return real HTTP 404."""
+        return ()
+
+    def authenticate_request(
+        self,
+        method: str,
+        path: str,
+        headers: Mapping[str, str],
+    ) -> tuple[int, dict[str, Any]] | None:
+        """Optionally authenticate unmatched requests before stub/absent fallback handling.
+
+        Return ``(status_code, json_payload)`` to reject the request, or ``None`` to allow.
+        """
+        return None
 
     def initialize(
         self,
