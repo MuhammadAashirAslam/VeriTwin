@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,8 +19,14 @@ from veritwin.core.chaos import (
     ChaosEngine,
     ChaosMiddleware,
     ChaosRule,
+    RateLimitRule,
 )
 from veritwin.core.contracts import BaseTwin
+from veritwin.core.fidelity import (
+    StubTelemetryStore,
+    attach_fidelity_fallback,
+    extract_twin_routes,
+)
 from veritwin.core.journal import EventJournal, JournalMiddleware
 from veritwin.core.mcp_bridge import (
     MCP_PROTOCOL_STATEFUL,
@@ -40,6 +46,11 @@ from veritwin.core.snapshot import (
     SnapshotHandle,
     SnapshotNotFoundError,
     SQLiteSnapshotStore,
+)
+from veritwin.core.webhooks import (
+    WebhookDispatcher,
+    WebhookMiddleware,
+    WebhookSubscription,
 )
 
 
@@ -143,6 +154,9 @@ class VeriTwinRuntime:
             self.baseline_snapshot_id = baseline.snapshot_id
             self.chaos_engine = ChaosEngine(config.chaos_rules)
             self.journal = EventJournal()
+            self.webhooks = WebhookDispatcher()
+            self.stub_telemetry = StubTelemetryStore()
+            self.route_coverage: dict[str, dict[str, Any]] = {}
 
             async def _mcp_pre_chaos(
                 service: str,
@@ -241,6 +255,103 @@ class VeriTwinRuntime:
 
 
 _UI_NOT_BUILT_DETAIL = "Web Inspector assets not built. Run pnpm --dir web build."
+_CONTROL_PATH_PREFIXES = ("/_veritwin", "/health", "/mcp", "/ui")
+
+ASGIApp = Callable[
+    [
+        dict[str, Any],
+        Callable[[], Awaitable[dict[str, Any]]],
+        Callable[[dict[str, Any]], Awaitable[None]],
+    ],
+    Awaitable[None],
+]
+
+
+def _extract_host_header(scope: Mapping[str, Any]) -> str:
+    raw_headers = scope.get("headers", ())
+    x_twin_host = ""
+    host_header = ""
+    for raw_key, raw_val in raw_headers:
+        lower_key = raw_key.lower()
+        if lower_key == b"x-twin-host" and not x_twin_host:
+            x_twin_host = raw_val.decode("latin-1").strip()
+        elif lower_key == b"host" and not host_header:
+            host_header = raw_val.decode("latin-1").strip()
+    candidate = x_twin_host or host_header
+    if not candidate:
+        return ""
+    # Strip optional :port (handling IPv6 literals cleanly too).
+    if candidate.startswith("["):
+        end_bracket = candidate.find("]")
+        hostname = candidate[1:end_bracket] if end_bracket != -1 else candidate
+    else:
+        hostname = candidate.split(":", 1)[0]
+    return hostname.strip().lower().rstrip(".")
+
+
+def _match_twin_subdomain(hostname: str, active_twins: Mapping[str, BaseTwin]) -> str | None:
+    if not hostname:
+        return None
+    parts = hostname.split(".")
+    is_twin_host = (
+        (len(parts) == 2 and parts[1] == "localhost")
+        or (len(parts) == 4 and parts[2] == "twins" and parts[3] == "local")
+        or (len(parts) == 3 and parts[2] == "local")
+    )
+    if not is_twin_host:
+        return None
+    twin_name = parts[0]
+    return twin_name if twin_name in active_twins else None
+
+
+def _matches_prefix(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith(prefix + "/")
+
+
+class HostRoutingMiddleware:
+    """Pure ASGI outermost middleware mapping twin subdomains to mount prefixes."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        get_active_twins: Callable[[], Mapping[str, BaseTwin]],
+    ) -> None:
+        self.app = app
+        self._get_active_twins = get_active_twins
+
+    async def __call__(
+        self,
+        scope: dict[str, Any],
+        receive: Callable[[], Awaitable[dict[str, Any]]],
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+    ) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        active_twins = self._get_active_twins()
+        hostname = _extract_host_header(scope)
+        twin_name = _match_twin_subdomain(hostname, active_twins)
+        if twin_name is None:
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path", "/")) or "/"
+        mount_prefix = active_twins[twin_name].meta.mount_prefix.rstrip("/")
+        if (
+            not mount_prefix
+            or any(_matches_prefix(path, pfx) for pfx in _CONTROL_PATH_PREFIXES)
+            or _matches_prefix(path, mount_prefix)
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        normalized_path = path if path.startswith("/") else f"/{path}"
+        rewritten = f"{mount_prefix}{normalized_path}"
+        scope["path"] = rewritten
+        if "raw_path" in scope:
+            scope["raw_path"] = rewritten.encode("latin-1")
+        await self.app(scope, receive, send)
 
 
 def _parse_tables_param(tables: str | None) -> list[str] | None:
@@ -311,10 +422,16 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.runtime = active_runtime
-    # Starlette executes middleware in LIFO order: register Chaos first, Journal outermost.
+    # Starlette executes middleware in LIFO order:
+    # HostRouting (outermost) -> Journal -> Webhook -> Chaos -> routes.
     app.add_middleware(
         ChaosMiddleware,
         engine=active_runtime.chaos_engine,
+        get_mount_prefixes=lambda: active_runtime.mount_prefixes,
+    )
+    app.add_middleware(
+        WebhookMiddleware,
+        dispatcher=active_runtime.webhooks,
         get_mount_prefixes=lambda: active_runtime.mount_prefixes,
     )
     app.add_middleware(
@@ -325,10 +442,17 @@ def create_app(
         get_current_snapshot_id=lambda: active_runtime.store.current_snapshot_id,
         take_snapshot=lambda label: active_runtime.store.snapshot(label=label).snapshot_id,
     )
+    app.add_middleware(
+        HostRoutingMiddleware,
+        get_active_twins=lambda: active_runtime.active_twins,
+    )
 
-    for twin in active_runtime.active_twins.values():
+    for name, twin in active_runtime.active_twins.items():
+        twin_router = twin.build_router(lambda: active_runtime.store.connection)
+        active_runtime.route_coverage[name] = extract_twin_routes(twin, twin_router)
+        attach_fidelity_fallback(twin_router, twin, active_runtime.stub_telemetry)
         app.include_router(
-            twin.build_router(lambda: active_runtime.store.connection),
+            twin_router,
             prefix=twin.meta.mount_prefix,
         )
 
@@ -493,6 +617,70 @@ def create_app(
         active_runtime.chaos_engine.reset_counters()
         return {"reset": True}
 
+    @app.get("/_veritwin/chaos/rate-limits", tags=["control"])
+    async def list_rate_limits() -> dict[str, Any]:
+        return {"rules": [r.model_dump() for r in active_runtime.chaos_engine.list_rate_limits()]}
+
+    @app.put("/_veritwin/chaos/rate-limits", tags=["control"])
+    async def replace_rate_limits(rules: list[RateLimitRule]) -> dict[str, Any]:
+        active_runtime.chaos_engine.set_rate_limits(rules)
+        return {"rules": [r.model_dump() for r in active_runtime.chaos_engine.list_rate_limits()]}
+
+    @app.post("/_veritwin/chaos/rate-limits", status_code=201, tags=["control"])
+    async def add_rate_limit(rule: RateLimitRule) -> JSONResponse:
+        active_runtime.chaos_engine.add_rate_limit(rule)
+        return JSONResponse(content=rule.model_dump(), status_code=201)
+
+    @app.delete("/_veritwin/chaos/rate-limits/{rule_id}", tags=["control"])
+    async def delete_rate_limit(rule_id: str) -> dict[str, Any]:
+        removed = active_runtime.chaos_engine.remove_rate_limit(rule_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail=f"Rate limit rule {rule_id!r} not found.")
+        return {"deleted": rule_id}
+
+    @app.get("/_veritwin/webhooks", tags=["control"])
+    async def list_webhooks() -> dict[str, Any]:
+        return {
+            "subscriptions": active_runtime.webhooks.list_subscriptions(mask_secrets=True),
+            "deliveries": [d.to_dict() for d in active_runtime.webhooks.list_deliveries()],
+        }
+
+    @app.post("/_veritwin/webhooks", status_code=201, tags=["control"])
+    async def create_webhook(subscription: WebhookSubscription) -> JSONResponse:
+        created = active_runtime.webhooks.register(subscription)
+        return JSONResponse(content=created.model_dump(), status_code=201)
+
+    @app.delete("/_veritwin/webhooks/deliveries", tags=["control"])
+    async def clear_webhook_deliveries() -> dict[str, Any]:
+        active_runtime.webhooks.clear_deliveries()
+        return {"cleared": True}
+
+    @app.delete("/_veritwin/webhooks/{webhook_id}", tags=["control"])
+    async def delete_webhook(webhook_id: str) -> dict[str, Any]:
+        removed = active_runtime.webhooks.remove(webhook_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail=f"Webhook {webhook_id!r} not found.")
+        return {"deleted": webhook_id}
+
+    @app.get("/_veritwin/coverage", tags=["control"])
+    async def get_coverage(service: str | None = Query(default=None)) -> dict[str, Any]:
+        if service is not None:
+            key = service.strip().lower()
+            entry = active_runtime.route_coverage.get(key)
+            if entry is None:
+                raise HTTPException(status_code=404, detail=f"Twin {service!r} not found.")
+            return {"coverage": {key: entry}}
+        return {"coverage": dict(active_runtime.route_coverage)}
+
+    @app.get("/_veritwin/stub-hits", tags=["control"])
+    async def get_stub_hits(service: str | None = Query(default=None)) -> dict[str, Any]:
+        return active_runtime.stub_telemetry.report(service=service)
+
+    @app.delete("/_veritwin/stub-hits", tags=["control"])
+    async def clear_stub_hits() -> dict[str, Any]:
+        active_runtime.stub_telemetry.clear()
+        return {"cleared": True}
+
     @app.get("/_veritwin/events", tags=["control"])
     async def list_events(
         service: str | None = Query(default=None),
@@ -581,6 +769,7 @@ def create_app(
 __all__ = [
     "CreateBranchRequest",
     "CreateSnapshotRequest",
+    "HostRoutingMiddleware",
     "MCPConfigRequest",
     "ServerConfig",
     "VeriTwinRuntime",
