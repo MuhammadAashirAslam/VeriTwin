@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS stripe_payment_intents (
     description TEXT,
     latest_charge_id TEXT,
     cancellation_reason TEXT,
+    canceled_at INTEGER,
     metadata_json TEXT NOT NULL DEFAULT '{}',
     created INTEGER NOT NULL
 );

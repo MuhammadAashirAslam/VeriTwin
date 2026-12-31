@@ -25,6 +25,7 @@ from veritwin.twins.stripe.form_parser import (
 from veritwin.twins.stripe.models import (
     STRIPE_API_VERSION,
     StripeAPIError,
+    build_ephemeral_card_payment_method,
     generate_stripe_id,
     merge_stripe_metadata,
     paginate_rows,
@@ -80,6 +81,16 @@ _DECLINE_CARD_ERRORS: dict[str, tuple[str, str, str]] = {
         "Your card requires authentication.",
     ),
 }
+
+
+def _ensure_stripe_columns(conn: sqlite3.Connection) -> None:
+    """Apply additive column migrations on existing Stripe SQLite databases."""
+    columns = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(stripe_payment_intents)").fetchall()
+    }
+    if "canceled_at" not in columns:
+        conn.execute("ALTER TABLE stripe_payment_intents ADD COLUMN canceled_at INTEGER")
+        conn.commit()
 
 
 def _now_ts() -> int:
@@ -463,6 +474,11 @@ def _confirm_payment_intent_record(
     decline = _DECLINE_CARD_ERRORS.get(payment_method)
     if decline is not None:
         code, decline_code, message = decline
+        decline_charge_id = generate_stripe_id("ch")
+        decline_pm = build_ephemeral_card_payment_method(payment_method, now)
+        doc_url = f"https://stripe.com/docs/error-codes/{code.replace('_', '-')}"
+        network_decline = "51" if decline_code == "insufficient_funds" else "05"
+        network_advice = "03" if decline_code == "insufficient_funds" else None
         conn.execute(
             "UPDATE stripe_payment_intents "
             "SET status = 'requires_payment_method', amount_received = 0, latest_charge_id = NULL "
@@ -473,10 +489,28 @@ def _confirm_payment_intent_record(
             "SELECT * FROM stripe_payment_intents WHERE id = ?",
             (pi_id,),
         ).fetchone()
+        last_payment_error: dict[str, Any] = {
+            "advice_code": "try_again_later",
+            "charge": decline_charge_id,
+            "code": code,
+            "decline_code": decline_code,
+            "doc_url": doc_url,
+            "message": message,
+            "network_decline_code": network_decline,
+            "payment_method": decline_pm,
+            "type": "card_error",
+        }
+        if network_advice is not None:
+            last_payment_error["network_advice_code"] = network_advice
+        failed_pi_obj = serialize_payment_intent(
+            failed_pi,
+            last_payment_error=last_payment_error,
+            latest_charge_override=decline_charge_id,
+        )
         _record_event(
             conn,
             "payment_intent.payment_failed",
-            serialize_payment_intent(failed_pi),
+            failed_pi_obj,
             created=now,
         )
         conn.commit()
@@ -486,6 +520,13 @@ def _confirm_payment_intent_record(
             message,
             code=code,
             decline_code=decline_code,
+            doc_url=doc_url,
+            advice_code="try_again_later",
+            network_advice_code=network_advice,
+            network_decline_code=network_decline,
+            charge=decline_charge_id,
+            payment_method=decline_pm,
+            payment_intent=failed_pi_obj,
         )
 
     charge_id = generate_stripe_id("ch")
@@ -625,13 +666,15 @@ def _cancel_payment_intent_record(
             "invalid_request_error",
             f"PaymentIntent '{pi_id}' is already canceled.",
             code="payment_intent_unexpected_state",
+            payment_intent=serialize_payment_intent(row),
         )
 
     reason = params.get("cancellation_reason")
     conn.execute(
-        "UPDATE stripe_payment_intents SET status = 'canceled', cancellation_reason = ? "
+        "UPDATE stripe_payment_intents "
+        "SET status = 'canceled', cancellation_reason = ?, canceled_at = ? "
         "WHERE id = ?",
-        (reason, pi_id),
+        (reason, _now_ts(), pi_id),
     )
     updated = conn.execute("SELECT * FROM stripe_payment_intents WHERE id = ?", (pi_id,)).fetchone()
     pi_obj = serialize_payment_intent(updated)
@@ -1639,6 +1682,20 @@ class StripeTwin(BaseTwin):
 
     def schema_sql(self) -> str:
         return _SCHEMA_PATH.read_text(encoding="utf-8")
+
+    def initialize(
+        self,
+        conn: sqlite3.Connection,
+        fixture: dict[str, Any] | None = None,
+    ) -> None:
+        ddl = self.schema_sql().strip()
+        if not ddl:
+            raise ValueError(f"Twin {self.meta.name!r} returned empty schema_sql().")
+        conn.executescript(ddl)
+        _ensure_stripe_columns(conn)
+        if fixture is not None:
+            self.seed(conn, fixture)
+            conn.commit()
 
     def declared_stubs(self) -> tuple[tuple[str, str, str], ...]:
         return (
