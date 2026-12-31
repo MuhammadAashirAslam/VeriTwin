@@ -1,0 +1,5750 @@
+{
+  "meta": {
+    "base_url": "https://api.github.com",
+    "repo": "MuhammadAashirAslam/veritwin-fidelity",
+    "pr_repo": "MuhammadAashirAslam/veritwin-fidelity",
+    "recorded_at": "2026-12-31T07:01:34Z"
+  },
+  "cases": [
+    {
+      "name": "get repo",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "allow_auto_merge": [
+          "boolean"
+        ],
+        "allow_forking": [
+          "boolean"
+        ],
+        "allow_merge_commit": [
+          "boolean"
+        ],
+        "allow_rebase_merge": [
+          "boolean"
+        ],
+        "allow_squash_merge": [
+          "boolean"
+        ],
+        "allow_update_branch": [
+          "boolean"
+        ],
+        "archive_url": [
+          "string"
+        ],
+        "archived": [
+          "boolean"
+        ],
+        "assignees_url": [
+          "string"
+        ],
+        "blobs_url": [
+          "string"
+        ],
+        "branches_url": [
+          "string"
+        ],
+        "clone_url": [
+          "string"
+        ],
+        "collaborators_url": [
+          "string"
+        ],
+        "comments_url": [
+          "string"
+        ],
+        "commits_url": [
+          "string"
+        ],
+        "compare_url": [
+          "string"
+        ],
+        "contents_url": [
+          "string"
+        ],
+        "contributors_url": [
+          "string"
+        ],
+        "created_at": [
+          "string"
+        ],
+        "default_branch": [
+          "string"
+        ],
+        "delete_branch_on_merge": [
+          "boolean"
+        ],
+        "deployments_url": [
+          "string"
+        ],
+        "description": [
+          "null"
+        ],
+        "disabled": [
+          "boolean"
+        ],
+        "downloads_url": [
+          "string"
+        ],
+        "events_url": [
+          "string"
+        ],
+        "fork": [
+          "boolean"
+        ],
+        "forks": [
+          "number"
+        ],
+        "forks_count": [
+          "number"
+        ],
+        "forks_url": [
+          "string"
+        ],
+        "full_name": [
+          "string"
+        ],
+        "git_commits_url": [
+          "string"
+        ],
+        "git_refs_url": [
+          "string"
+        ],
+        "git_tags_url": [
+          "string"
+        ],
+        "git_url": [
+          "string"
+        ],
+        "has_discussions": [
+          "boolean"
+        ],
+        "has_downloads": [
+          "boolean"
+        ],
+        "has_issues": [
+          "boolean"
+        ],
+        "has_pages": [
+          "boolean"
+        ],
+        "has_projects": [
+          "boolean"
+        ],
+        "has_pull_requests": [
+          "boolean"
+        ],
+        "has_wiki": [
+          "boolean"
+        ],
+        "homepage": [
+          "null"
+        ],
+        "hooks_url": [
+          "string"
+        ],
+        "html_url": [
+          "string"
+        ],
+        "id": [
+          "number"
+        ],
+        "is_template": [
+          "boolean"
+        ],
+        "issue_comment_url": [
+          "string"
+        ],
+        "issue_events_url": [
+          "string"
+        ],
+        "issues_url": [
+          "string"
+        ],
+        "keys_url": [
+          "string"
+        ],
+        "labels_url": [
+          "string"
+        ],
+        "language": [
+          "null"
+        ],
+        "languages_url": [
+          "string"
+        ],
+        "license": [
+          "null"
+        ],
+        "merge_commit_message": [
+          "string"
+        ],
+        "merge_commit_title": [
+          "string"
+        ],
+        "merges_url": [
+          "string"
+        ],
+        "milestones_url": [
+          "string"
+        ],
+        "mirror_url": [
+          "null"
+        ],
+        "name": [
+          "string"
+        ],
+        "network_count": [
+          "number"
+        ],
+        "node_id": [
+          "string"
+        ],
+        "notifications_url": [
+          "string"
+        ],
+        "open_issues": [
+          "number"
+        ],
+        "open_issues_count": [
+          "number"
+        ],
+        "owner": [
+          "object"
+        ],
+        "owner.avatar_url": [
+          "string"
+        ],
+        "owner.events_url": [
+          "string"
+        ],
+        "owner.followers_url": [
+          "string"
+        ],
+        "owner.following_url": [
+          "string"
+        ],
+        "owner.gists_url": [
+          "string"
+        ],
+        "owner.gravatar_id": [
+          "string"
+        ],
+        "owner.html_url": [
+          "string"
+        ],
+        "owner.id": [
+          "number"
+        ],
+        "owner.login": [
+          "string"
+        ],
+        "owner.node_id": [
+          "string"
+        ],
+        "owner.organizations_url": [
+          "string"
+        ],
+        "owner.received_events_url": [
+          "string"
+        ],
+        "owner.repos_url": [
+          "string"
+        ],
+        "owner.site_admin": [
+          "boolean"
+        ],
+        "owner.starred_url": [
+          "string"
+        ],
+        "owner.subscriptions_url": [
+          "string"
+        ],
+        "owner.type": [
+          "string"
+        ],
+        "owner.url": [
+          "string"
+        ],
+        "owner.user_view_type": [
+          "string"
+        ],
+        "permissions": [
+          "object"
+        ],
+        "permissions.admin": [
+          "boolean"
+        ],
+        "permissions.maintain": [
+          "boolean"
+        ],
+        "permissions.pull": [
+          "boolean"
+        ],
+        "permissions.push": [
+          "boolean"
+        ],
+        "permissions.triage": [
+          "boolean"
+        ],
+        "private": [
+          "boolean"
+        ],
+        "pull_request_creation_policy": [
+          "string"
+        ],
+        "pulls_url": [
+          "string"
+        ],
+        "pushed_at": [
+          "string"
+        ],
+        "releases_url": [
+          "string"
+        ],
+        "size": [
+          "number"
+        ],
+        "squash_merge_commit_message": [
+          "string"
+        ],
+        "squash_merge_commit_title": [
+          "string"
+        ],
+        "ssh_url": [
+          "string"
+        ],
+        "stargazers_count": [
+          "number"
+        ],
+        "stargazers_url": [
+          "string"
+        ],
+        "statuses_url": [
+          "string"
+        ],
+        "subscribers_count": [
+          "number"
+        ],
+        "subscribers_url": [
+          "string"
+        ],
+        "subscription_url": [
+          "string"
+        ],
+        "svn_url": [
+          "string"
+        ],
+        "tags_url": [
+          "string"
+        ],
+        "teams_url": [
+          "string"
+        ],
+        "topics": [
+          "array"
+        ],
+        "trees_url": [
+          "string"
+        ],
+        "updated_at": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ],
+        "use_squash_pr_title_as_default": [
+          "boolean"
+        ],
+        "visibility": [
+          "string"
+        ],
+        "watchers": [
+          "number"
+        ],
+        "watchers_count": [
+          "number"
+        ],
+        "web_commit_signoff_required": [
+          "boolean"
+        ]
+      },
+      "values": {},
+      "compare_values": false
+    },
+    {
+      "name": "get missing repo",
+      "status": 404,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "documentation_url": [
+          "string"
+        ],
+        "message": [
+          "string"
+        ],
+        "status": [
+          "string"
+        ]
+      },
+      "values": {
+        "message": "Not Found"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "bad token",
+      "status": 401,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "documentation_url": [
+          "string"
+        ],
+        "message": [
+          "string"
+        ],
+        "status": [
+          "string"
+        ]
+      },
+      "values": {
+        "message": "Bad credentials"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create label",
+      "status": 201,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "archived_at": [
+          "null"
+        ],
+        "archived_by": [
+          "null"
+        ],
+        "color": [
+          "string"
+        ],
+        "default": [
+          "boolean"
+        ],
+        "description": [
+          "null"
+        ],
+        "id": [
+          "number"
+        ],
+        "name": [
+          "string"
+        ],
+        "node_id": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ]
+      },
+      "values": {
+        "name": "fidelity-<run>",
+        "color": "0e8a16",
+        "description": null
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create duplicate label",
+      "status": 422,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "documentation_url": [
+          "string"
+        ],
+        "errors": [
+          "array"
+        ],
+        "errors[].code": [
+          "string"
+        ],
+        "errors[].field": [
+          "string"
+        ],
+        "errors[].resource": [
+          "string"
+        ],
+        "message": [
+          "string"
+        ],
+        "status": [
+          "string"
+        ]
+      },
+      "values": {
+        "message": "Validation Failed"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create issue",
+      "status": 201,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": [
+          "deprecation"
+        ]
+      },
+      "shape": {
+        "active_lock_reason": [
+          "null"
+        ],
+        "assignee": [
+          "null"
+        ],
+        "assignees": [
+          "array"
+        ],
+        "author_association": [
+          "string"
+        ],
+        "body": [
+          "string"
+        ],
+        "closed_at": [
+          "null"
+        ],
+        "closed_by": [
+          "null"
+        ],
+        "comments": [
+          "number"
+        ],
+        "comments_url": [
+          "string"
+        ],
+        "created_at": [
+          "string"
+        ],
+        "events_url": [
+          "string"
+        ],
+        "html_url": [
+          "string"
+        ],
+        "id": [
+          "number"
+        ],
+        "issue_dependencies_summary": [
+          "object"
+        ],
+        "issue_dependencies_summary.blocked_by": [
+          "number"
+        ],
+        "issue_dependencies_summary.blocking": [
+          "number"
+        ],
+        "issue_dependencies_summary.total_blocked_by": [
+          "number"
+        ],
+        "issue_dependencies_summary.total_blocking": [
+          "number"
+        ],
+        "issue_field_values": [
+          "array"
+        ],
+        "labels": [
+          "array"
+        ],
+        "labels_url": [
+          "string"
+        ],
+        "locked": [
+          "boolean"
+        ],
+        "milestone": [
+          "null"
+        ],
+        "node_id": [
+          "string"
+        ],
+        "number": [
+          "number"
+        ],
+        "performed_via_github_app": [
+          "null"
+        ],
+        "pinned_comment": [
+          "null"
+        ],
+        "reactions": [
+          "object"
+        ],
+        "reactions.+1": [
+          "number"
+        ],
+        "reactions.-1": [
+          "number"
+        ],
+        "reactions.confused": [
+          "number"
+        ],
+        "reactions.eyes": [
+          "number"
+        ],
+        "reactions.heart": [
+          "number"
+        ],
+        "reactions.hooray": [
+          "number"
+        ],
+        "reactions.laugh": [
+          "number"
+        ],
+        "reactions.rocket": [
+          "number"
+        ],
+        "reactions.total_count": [
+          "number"
+        ],
+        "reactions.url": [
+          "string"
+        ],
+        "repository_url": [
+          "string"
+        ],
+        "state": [
+          "string"
+        ],
+        "state_reason": [
+          "null"
+        ],
+        "status": [
+          "object"
+        ],
+        "status.category": [
+          "string"
+        ],
+        "status.id": [
+          "number"
+        ],
+        "status.name": [
+          "string"
+        ],
+        "sub_issues_summary": [
+          "object"
+        ],
+        "sub_issues_summary.completed": [
+          "number"
+        ],
+        "sub_issues_summary.percent_completed": [
+          "number"
+        ],
+        "sub_issues_summary.total": [
+          "number"
+        ],
+        "timeline_url": [
+          "string"
+        ],
+        "title": [
+          "string"
+        ],
+        "type": [
+          "null"
+        ],
+        "updated_at": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ],
+        "user": [
+          "object"
+        ],
+        "user.avatar_url": [
+          "string"
+        ],
+        "user.events_url": [
+          "string"
+        ],
+        "user.followers_url": [
+          "string"
+        ],
+        "user.following_url": [
+          "string"
+        ],
+        "user.gists_url": [
+          "string"
+        ],
+        "user.gravatar_id": [
+          "string"
+        ],
+        "user.html_url": [
+          "string"
+        ],
+        "user.id": [
+          "number"
+        ],
+        "user.login": [
+          "string"
+        ],
+        "user.node_id": [
+          "string"
+        ],
+        "user.organizations_url": [
+          "string"
+        ],
+        "user.received_events_url": [
+          "string"
+        ],
+        "user.repos_url": [
+          "string"
+        ],
+        "user.site_admin": [
+          "boolean"
+        ],
+        "user.starred_url": [
+          "string"
+        ],
+        "user.subscriptions_url": [
+          "string"
+        ],
+        "user.type": [
+          "string"
+        ],
+        "user.url": [
+          "string"
+        ],
+        "user.user_view_type": [
+          "string"
+        ]
+      },
+      "values": {
+        "title": "Bug: fidelity <run>",
+        "state": "open",
+        "locked": false,
+        "comments": 0,
+        "status.name": "Backlog",
+        "body": "Created by fidelity_check."
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create issue without title",
+      "status": 422,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": [
+          "deprecation"
+        ]
+      },
+      "shape": {
+        "documentation_url": [
+          "string"
+        ],
+        "message": [
+          "string"
+        ],
+        "status": [
+          "string"
+        ]
+      },
+      "values": {
+        "message": "Invalid request.\n\n\"title\" wasn't supplied."
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get missing issue",
+      "status": 404,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "documentation_url": [
+          "string"
+        ],
+        "message": [
+          "string"
+        ],
+        "status": [
+          "string"
+        ]
+      },
+      "values": {
+        "message": "Not Found"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get issue",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "active_lock_reason": [
+          "null"
+        ],
+        "assignee": [
+          "null"
+        ],
+        "assignees": [
+          "array"
+        ],
+        "author_association": [
+          "string"
+        ],
+        "body": [
+          "string"
+        ],
+        "closed_at": [
+          "null"
+        ],
+        "closed_by": [
+          "null"
+        ],
+        "comments": [
+          "number"
+        ],
+        "comments_url": [
+          "string"
+        ],
+        "created_at": [
+          "string"
+        ],
+        "events_url": [
+          "string"
+        ],
+        "html_url": [
+          "string"
+        ],
+        "id": [
+          "number"
+        ],
+        "issue_dependencies_summary": [
+          "object"
+        ],
+        "issue_dependencies_summary.blocked_by": [
+          "number"
+        ],
+        "issue_dependencies_summary.blocking": [
+          "number"
+        ],
+        "issue_dependencies_summary.total_blocked_by": [
+          "number"
+        ],
+        "issue_dependencies_summary.total_blocking": [
+          "number"
+        ],
+        "issue_field_values": [
+          "array"
+        ],
+        "labels": [
+          "array"
+        ],
+        "labels_url": [
+          "string"
+        ],
+        "locked": [
+          "boolean"
+        ],
+        "milestone": [
+          "null"
+        ],
+        "node_id": [
+          "string"
+        ],
+        "number": [
+          "number"
+        ],
+        "performed_via_github_app": [
+          "null"
+        ],
+        "pinned_comment": [
+          "null"
+        ],
+        "reactions": [
+          "object"
+        ],
+        "reactions.+1": [
+          "number"
+        ],
+        "reactions.-1": [
+          "number"
+        ],
+        "reactions.confused": [
+          "number"
+        ],
+        "reactions.eyes": [
+          "number"
+        ],
+        "reactions.heart": [
+          "number"
+        ],
+        "reactions.hooray": [
+          "number"
+        ],
+        "reactions.laugh": [
+          "number"
+        ],
+        "reactions.rocket": [
+          "number"
+        ],
+        "reactions.total_count": [
+          "number"
+        ],
+        "reactions.url": [
+          "string"
+        ],
+        "repository_url": [
+          "string"
+        ],
+        "state": [
+          "string"
+        ],
+        "state_reason": [
+          "null"
+        ],
+        "status": [
+          "object"
+        ],
+        "status.category": [
+          "string"
+        ],
+        "status.id": [
+          "number"
+        ],
+        "status.name": [
+          "string"
+        ],
+        "sub_issues_summary": [
+          "object"
+        ],
+        "sub_issues_summary.completed": [
+          "number"
+        ],
+        "sub_issues_summary.percent_completed": [
+          "number"
+        ],
+        "sub_issues_summary.total": [
+          "number"
+        ],
+        "timeline_url": [
+          "string"
+        ],
+        "title": [
+          "string"
+        ],
+        "type": [
+          "null"
+        ],
+        "updated_at": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ],
+        "user": [
+          "object"
+        ],
+        "user.avatar_url": [
+          "string"
+        ],
+        "user.events_url": [
+          "string"
+        ],
+        "user.followers_url": [
+          "string"
+        ],
+        "user.following_url": [
+          "string"
+        ],
+        "user.gists_url": [
+          "string"
+        ],
+        "user.gravatar_id": [
+          "string"
+        ],
+        "user.html_url": [
+          "string"
+        ],
+        "user.id": [
+          "number"
+        ],
+        "user.login": [
+          "string"
+        ],
+        "user.node_id": [
+          "string"
+        ],
+        "user.organizations_url": [
+          "string"
+        ],
+        "user.received_events_url": [
+          "string"
+        ],
+        "user.repos_url": [
+          "string"
+        ],
+        "user.site_admin": [
+          "boolean"
+        ],
+        "user.starred_url": [
+          "string"
+        ],
+        "user.subscriptions_url": [
+          "string"
+        ],
+        "user.type": [
+          "string"
+        ],
+        "user.url": [
+          "string"
+        ],
+        "user.user_view_type": [
+          "string"
+        ]
+      },
+      "values": {
+        "title": "Bug: fidelity <run>",
+        "state": "open",
+        "locked": false,
+        "comments": 0,
+        "status.name": "Backlog",
+        "body": "Created by fidelity_check."
+      },
+      "compare_values": true
+    },
+    {
+      "name": "update issue title",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": [
+          "deprecation"
+        ]
+      },
+      "shape": {
+        "active_lock_reason": [
+          "null"
+        ],
+        "assignee": [
+          "null"
+        ],
+        "assignees": [
+          "array"
+        ],
+        "author_association": [
+          "string"
+        ],
+        "body": [
+          "string"
+        ],
+        "closed_at": [
+          "null"
+        ],
+        "closed_by": [
+          "null"
+        ],
+        "comments": [
+          "number"
+        ],
+        "comments_url": [
+          "string"
+        ],
+        "created_at": [
+          "string"
+        ],
+        "events_url": [
+          "string"
+        ],
+        "html_url": [
+          "string"
+        ],
+        "id": [
+          "number"
+        ],
+        "issue_dependencies_summary": [
+          "object"
+        ],
+        "issue_dependencies_summary.blocked_by": [
+          "number"
+        ],
+        "issue_dependencies_summary.blocking": [
+          "number"
+        ],
+        "issue_dependencies_summary.total_blocked_by": [
+          "number"
+        ],
+        "issue_dependencies_summary.total_blocking": [
+          "number"
+        ],
+        "issue_field_values": [
+          "array"
+        ],
+        "labels": [
+          "array"
+        ],
+        "labels_url": [
+          "string"
+        ],
+        "locked": [
+          "boolean"
+        ],
+        "milestone": [
+          "null"
+        ],
+        "node_id": [
+          "string"
+        ],
+        "number": [
+          "number"
+        ],
+        "performed_via_github_app": [
+          "null"
+        ],
+        "pinned_comment": [
+          "null"
+        ],
+        "reactions": [
+          "object"
+        ],
+        "reactions.+1": [
+          "number"
+        ],
+        "reactions.-1": [
+          "number"
+        ],
+        "reactions.confused": [
+          "number"
+        ],
+        "reactions.eyes": [
+          "number"
+        ],
+        "reactions.heart": [
+          "number"
+        ],
+        "reactions.hooray": [
+          "number"
+        ],
+        "reactions.laugh": [
+          "number"
+        ],
+        "reactions.rocket": [
+          "number"
+        ],
+        "reactions.total_count": [
+          "number"
+        ],
+        "reactions.url": [
+          "string"
+        ],
+        "repository_url": [
+          "string"
+        ],
+        "state": [
+          "string"
+        ],
+        "state_reason": [
+          "null"
+        ],
+        "status": [
+          "object"
+        ],
+        "status.category": [
+          "string"
+        ],
+        "status.id": [
+          "number"
+        ],
+        "status.name": [
+          "string"
+        ],
+        "sub_issues_summary": [
+          "object"
+        ],
+        "sub_issues_summary.completed": [
+          "number"
+        ],
+        "sub_issues_summary.percent_completed": [
+          "number"
+        ],
+        "sub_issues_summary.total": [
+          "number"
+        ],
+        "timeline_url": [
+          "string"
+        ],
+        "title": [
+          "string"
+        ],
+        "type": [
+          "null"
+        ],
+        "updated_at": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ],
+        "user": [
+          "object"
+        ],
+        "user.avatar_url": [
+          "string"
+        ],
+        "user.events_url": [
+          "string"
+        ],
+        "user.followers_url": [
+          "string"
+        ],
+        "user.following_url": [
+          "string"
+        ],
+        "user.gists_url": [
+          "string"
+        ],
+        "user.gravatar_id": [
+          "string"
+        ],
+        "user.html_url": [
+          "string"
+        ],
+        "user.id": [
+          "number"
+        ],
+        "user.login": [
+          "string"
+        ],
+        "user.node_id": [
+          "string"
+        ],
+        "user.organizations_url": [
+          "string"
+        ],
+        "user.received_events_url": [
+          "string"
+        ],
+        "user.repos_url": [
+          "string"
+        ],
+        "user.site_admin": [
+          "boolean"
+        ],
+        "user.starred_url": [
+          "string"
+        ],
+        "user.subscriptions_url": [
+          "string"
+        ],
+        "user.type": [
+          "string"
+        ],
+        "user.url": [
+          "string"
+        ],
+        "user.user_view_type": [
+          "string"
+        ]
+      },
+      "values": {
+        "title": "Edited <run>",
+        "state": "open",
+        "locked": false,
+        "comments": 0,
+        "status.name": "Backlog",
+        "body": "Created by fidelity_check."
+      },
+      "compare_values": true
+    },
+    {
+      "name": "POST to issue (wrong method)",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": [
+          "deprecation"
+        ]
+      },
+      "shape": {
+        "active_lock_reason": [
+          "null"
+        ],
+        "assignee": [
+          "null"
+        ],
+        "assignees": [
+          "array"
+        ],
+        "author_association": [
+          "string"
+        ],
+        "body": [
+          "string"
+        ],
+        "closed_at": [
+          "string"
+        ],
+        "closed_by": [
+          "object"
+        ],
+        "closed_by.avatar_url": [
+          "string"
+        ],
+        "closed_by.events_url": [
+          "string"
+        ],
+        "closed_by.followers_url": [
+          "string"
+        ],
+        "closed_by.following_url": [
+          "string"
+        ],
+        "closed_by.gists_url": [
+          "string"
+        ],
+        "closed_by.gravatar_id": [
+          "string"
+        ],
+        "closed_by.html_url": [
+          "string"
+        ],
+        "closed_by.id": [
+          "number"
+        ],
+        "closed_by.login": [
+          "string"
+        ],
+        "closed_by.node_id": [
+          "string"
+        ],
+        "closed_by.organizations_url": [
+          "string"
+        ],
+        "closed_by.received_events_url": [
+          "string"
+        ],
+        "closed_by.repos_url": [
+          "string"
+        ],
+        "closed_by.site_admin": [
+          "boolean"
+        ],
+        "closed_by.starred_url": [
+          "string"
+        ],
+        "closed_by.subscriptions_url": [
+          "string"
+        ],
+        "closed_by.type": [
+          "string"
+        ],
+        "closed_by.url": [
+          "string"
+        ],
+        "closed_by.user_view_type": [
+          "string"
+        ],
+        "comments": [
+          "number"
+        ],
+        "comments_url": [
+          "string"
+        ],
+        "created_at": [
+          "string"
+        ],
+        "events_url": [
+          "string"
+        ],
+        "html_url": [
+          "string"
+        ],
+        "id": [
+          "number"
+        ],
+        "issue_dependencies_summary": [
+          "object"
+        ],
+        "issue_dependencies_summary.blocked_by": [
+          "number"
+        ],
+        "issue_dependencies_summary.blocking": [
+          "number"
+        ],
+        "issue_dependencies_summary.total_blocked_by": [
+          "number"
+        ],
+        "issue_dependencies_summary.total_blocking": [
+          "number"
+        ],
+        "issue_field_values": [
+          "array"
+        ],
+        "labels": [
+          "array"
+        ],
+        "labels_url": [
+          "string"
+        ],
+        "locked": [
+          "boolean"
+        ],
+        "milestone": [
+          "null"
+        ],
+        "node_id": [
+          "string"
+        ],
+        "number": [
+          "number"
+        ],
+        "performed_via_github_app": [
+          "null"
+        ],
+        "pinned_comment": [
+          "null"
+        ],
+        "reactions": [
+          "object"
+        ],
+        "reactions.+1": [
+          "number"
+        ],
+        "reactions.-1": [
+          "number"
+        ],
+        "reactions.confused": [
+          "number"
+        ],
+        "reactions.eyes": [
+          "number"
+        ],
+        "reactions.heart": [
+          "number"
+        ],
+        "reactions.hooray": [
+          "number"
+        ],
+        "reactions.laugh": [
+          "number"
+        ],
+        "reactions.rocket": [
+          "number"
+        ],
+        "reactions.total_count": [
+          "number"
+        ],
+        "reactions.url": [
+          "string"
+        ],
+        "repository_url": [
+          "string"
+        ],
+        "state": [
+          "string"
+        ],
+        "state_reason": [
+          "string"
+        ],
+        "status": [
+          "object"
+        ],
+        "status.category": [
+          "string"
+        ],
+        "status.id": [
+          "number"
+        ],
+        "status.name": [
+          "string"
+        ],
+        "sub_issues_summary": [
+          "object"
+        ],
+        "sub_issues_summary.completed": [
+          "number"
+        ],
+        "sub_issues_summary.percent_completed": [
+          "number"
+        ],
+        "sub_issues_summary.total": [
+          "number"
+        ],
+        "timeline_url": [
+          "string"
+        ],
+        "title": [
+          "string"
+        ],
+        "type": [
+          "null"
+        ],
+        "updated_at": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ],
+        "user": [
+          "object"
+        ],
+        "user.avatar_url": [
+          "string"
+        ],
+        "user.events_url": [
+          "string"
+        ],
+        "user.followers_url": [
+          "string"
+        ],
+        "user.following_url": [
+          "string"
+        ],
+        "user.gists_url": [
+          "string"
+        ],
+        "user.gravatar_id": [
+          "string"
+        ],
+        "user.html_url": [
+          "string"
+        ],
+        "user.id": [
+          "number"
+        ],
+        "user.login": [
+          "string"
+        ],
+        "user.node_id": [
+          "string"
+        ],
+        "user.organizations_url": [
+          "string"
+        ],
+        "user.received_events_url": [
+          "string"
+        ],
+        "user.repos_url": [
+          "string"
+        ],
+        "user.site_admin": [
+          "boolean"
+        ],
+        "user.starred_url": [
+          "string"
+        ],
+        "user.subscriptions_url": [
+          "string"
+        ],
+        "user.type": [
+          "string"
+        ],
+        "user.url": [
+          "string"
+        ],
+        "user.user_view_type": [
+          "string"
+        ]
+      },
+      "values": {
+        "title": "Edited <run>",
+        "state": "closed",
+        "locked": false,
+        "comments": 0,
+        "status.name": "Done",
+        "body": "Created by fidelity_check."
+      },
+      "compare_values": true
+    },
+    {
+      "name": "add label to issue",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "[].archived_at": [
+          "null"
+        ],
+        "[].archived_by": [
+          "null"
+        ],
+        "[].color": [
+          "string"
+        ],
+        "[].default": [
+          "boolean"
+        ],
+        "[].description": [
+          "null"
+        ],
+        "[].id": [
+          "number"
+        ],
+        "[].name": [
+          "string"
+        ],
+        "[].node_id": [
+          "string"
+        ],
+        "[].url": [
+          "string"
+        ]
+      },
+      "values": {
+        "[].name": [
+          "fidelity-<run>"
+        ],
+        "[].color": [
+          "0e8a16"
+        ],
+        "[].description": [
+          null
+        ]
+      },
+      "compare_values": true
+    },
+    {
+      "name": "list issue labels",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "[].archived_at": [
+          "null"
+        ],
+        "[].archived_by": [
+          "null"
+        ],
+        "[].color": [
+          "string"
+        ],
+        "[].default": [
+          "boolean"
+        ],
+        "[].description": [
+          "null"
+        ],
+        "[].id": [
+          "number"
+        ],
+        "[].name": [
+          "string"
+        ],
+        "[].node_id": [
+          "string"
+        ],
+        "[].url": [
+          "string"
+        ]
+      },
+      "values": {
+        "[].name": [
+          "fidelity-<run>"
+        ],
+        "[].color": [
+          "0e8a16"
+        ],
+        "[].description": [
+          null
+        ]
+      },
+      "compare_values": true
+    },
+    {
+      "name": "remove missing label",
+      "status": 404,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "documentation_url": [
+          "string"
+        ],
+        "message": [
+          "string"
+        ],
+        "status": [
+          "string"
+        ]
+      },
+      "values": {
+        "message": "Label does not exist"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create comment",
+      "status": 201,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "author_association": [
+          "string"
+        ],
+        "body": [
+          "string"
+        ],
+        "created_at": [
+          "string"
+        ],
+        "html_url": [
+          "string"
+        ],
+        "id": [
+          "number"
+        ],
+        "issue_url": [
+          "string"
+        ],
+        "minimized": [
+          "null"
+        ],
+        "node_id": [
+          "string"
+        ],
+        "performed_via_github_app": [
+          "null"
+        ],
+        "pin": [
+          "null"
+        ],
+        "reactions": [
+          "object"
+        ],
+        "reactions.+1": [
+          "number"
+        ],
+        "reactions.-1": [
+          "number"
+        ],
+        "reactions.confused": [
+          "number"
+        ],
+        "reactions.eyes": [
+          "number"
+        ],
+        "reactions.heart": [
+          "number"
+        ],
+        "reactions.hooray": [
+          "number"
+        ],
+        "reactions.laugh": [
+          "number"
+        ],
+        "reactions.rocket": [
+          "number"
+        ],
+        "reactions.total_count": [
+          "number"
+        ],
+        "reactions.url": [
+          "string"
+        ],
+        "updated_at": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ],
+        "user": [
+          "object"
+        ],
+        "user.avatar_url": [
+          "string"
+        ],
+        "user.events_url": [
+          "string"
+        ],
+        "user.followers_url": [
+          "string"
+        ],
+        "user.following_url": [
+          "string"
+        ],
+        "user.gists_url": [
+          "string"
+        ],
+        "user.gravatar_id": [
+          "string"
+        ],
+        "user.html_url": [
+          "string"
+        ],
+        "user.id": [
+          "number"
+        ],
+        "user.login": [
+          "string"
+        ],
+        "user.node_id": [
+          "string"
+        ],
+        "user.organizations_url": [
+          "string"
+        ],
+        "user.received_events_url": [
+          "string"
+        ],
+        "user.repos_url": [
+          "string"
+        ],
+        "user.site_admin": [
+          "boolean"
+        ],
+        "user.starred_url": [
+          "string"
+        ],
+        "user.subscriptions_url": [
+          "string"
+        ],
+        "user.type": [
+          "string"
+        ],
+        "user.url": [
+          "string"
+        ],
+        "user.user_view_type": [
+          "string"
+        ]
+      },
+      "values": {
+        "body": "Comment <run>"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create empty comment",
+      "status": 422,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "documentation_url": [
+          "string"
+        ],
+        "message": [
+          "string"
+        ],
+        "status": [
+          "string"
+        ]
+      },
+      "values": {
+        "message": "Invalid request.\n\n\"body\" wasn't supplied."
+      },
+      "compare_values": true
+    },
+    {
+      "name": "list comments",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "[].author_association": [
+          "string"
+        ],
+        "[].body": [
+          "string"
+        ],
+        "[].created_at": [
+          "string"
+        ],
+        "[].html_url": [
+          "string"
+        ],
+        "[].id": [
+          "number"
+        ],
+        "[].issue_url": [
+          "string"
+        ],
+        "[].minimized": [
+          "null"
+        ],
+        "[].node_id": [
+          "string"
+        ],
+        "[].performed_via_github_app": [
+          "null"
+        ],
+        "[].pin": [
+          "null"
+        ],
+        "[].reactions": [
+          "object"
+        ],
+        "[].reactions.+1": [
+          "number"
+        ],
+        "[].reactions.-1": [
+          "number"
+        ],
+        "[].reactions.confused": [
+          "number"
+        ],
+        "[].reactions.eyes": [
+          "number"
+        ],
+        "[].reactions.heart": [
+          "number"
+        ],
+        "[].reactions.hooray": [
+          "number"
+        ],
+        "[].reactions.laugh": [
+          "number"
+        ],
+        "[].reactions.rocket": [
+          "number"
+        ],
+        "[].reactions.total_count": [
+          "number"
+        ],
+        "[].reactions.url": [
+          "string"
+        ],
+        "[].updated_at": [
+          "string"
+        ],
+        "[].url": [
+          "string"
+        ],
+        "[].user": [
+          "object"
+        ],
+        "[].user.avatar_url": [
+          "string"
+        ],
+        "[].user.events_url": [
+          "string"
+        ],
+        "[].user.followers_url": [
+          "string"
+        ],
+        "[].user.following_url": [
+          "string"
+        ],
+        "[].user.gists_url": [
+          "string"
+        ],
+        "[].user.gravatar_id": [
+          "string"
+        ],
+        "[].user.html_url": [
+          "string"
+        ],
+        "[].user.id": [
+          "number"
+        ],
+        "[].user.login": [
+          "string"
+        ],
+        "[].user.node_id": [
+          "string"
+        ],
+        "[].user.organizations_url": [
+          "string"
+        ],
+        "[].user.received_events_url": [
+          "string"
+        ],
+        "[].user.repos_url": [
+          "string"
+        ],
+        "[].user.site_admin": [
+          "boolean"
+        ],
+        "[].user.starred_url": [
+          "string"
+        ],
+        "[].user.subscriptions_url": [
+          "string"
+        ],
+        "[].user.type": [
+          "string"
+        ],
+        "[].user.url": [
+          "string"
+        ],
+        "[].user.user_view_type": [
+          "string"
+        ]
+      },
+      "values": {
+        "[].body": [
+          "Comment <run>"
+        ]
+      },
+      "compare_values": true
+    },
+    {
+      "name": "close issue",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": [
+          "deprecation"
+        ]
+      },
+      "shape": {
+        "active_lock_reason": [
+          "null"
+        ],
+        "assignee": [
+          "null"
+        ],
+        "assignees": [
+          "array"
+        ],
+        "author_association": [
+          "string"
+        ],
+        "body": [
+          "string"
+        ],
+        "closed_at": [
+          "string"
+        ],
+        "closed_by": [
+          "object"
+        ],
+        "closed_by.avatar_url": [
+          "string"
+        ],
+        "closed_by.events_url": [
+          "string"
+        ],
+        "closed_by.followers_url": [
+          "string"
+        ],
+        "closed_by.following_url": [
+          "string"
+        ],
+        "closed_by.gists_url": [
+          "string"
+        ],
+        "closed_by.gravatar_id": [
+          "string"
+        ],
+        "closed_by.html_url": [
+          "string"
+        ],
+        "closed_by.id": [
+          "number"
+        ],
+        "closed_by.login": [
+          "string"
+        ],
+        "closed_by.node_id": [
+          "string"
+        ],
+        "closed_by.organizations_url": [
+          "string"
+        ],
+        "closed_by.received_events_url": [
+          "string"
+        ],
+        "closed_by.repos_url": [
+          "string"
+        ],
+        "closed_by.site_admin": [
+          "boolean"
+        ],
+        "closed_by.starred_url": [
+          "string"
+        ],
+        "closed_by.subscriptions_url": [
+          "string"
+        ],
+        "closed_by.type": [
+          "string"
+        ],
+        "closed_by.url": [
+          "string"
+        ],
+        "closed_by.user_view_type": [
+          "string"
+        ],
+        "comments": [
+          "number"
+        ],
+        "comments_url": [
+          "string"
+        ],
+        "created_at": [
+          "string"
+        ],
+        "events_url": [
+          "string"
+        ],
+        "html_url": [
+          "string"
+        ],
+        "id": [
+          "number"
+        ],
+        "issue_dependencies_summary": [
+          "object"
+        ],
+        "issue_dependencies_summary.blocked_by": [
+          "number"
+        ],
+        "issue_dependencies_summary.blocking": [
+          "number"
+        ],
+        "issue_dependencies_summary.total_blocked_by": [
+          "number"
+        ],
+        "issue_dependencies_summary.total_blocking": [
+          "number"
+        ],
+        "issue_field_values": [
+          "array"
+        ],
+        "labels": [
+          "array"
+        ],
+        "labels[].archived_at": [
+          "null"
+        ],
+        "labels[].archived_by": [
+          "null"
+        ],
+        "labels[].color": [
+          "string"
+        ],
+        "labels[].default": [
+          "boolean"
+        ],
+        "labels[].description": [
+          "null"
+        ],
+        "labels[].id": [
+          "number"
+        ],
+        "labels[].name": [
+          "string"
+        ],
+        "labels[].node_id": [
+          "string"
+        ],
+        "labels[].url": [
+          "string"
+        ],
+        "labels_url": [
+          "string"
+        ],
+        "locked": [
+          "boolean"
+        ],
+        "milestone": [
+          "null"
+        ],
+        "node_id": [
+          "string"
+        ],
+        "number": [
+          "number"
+        ],
+        "performed_via_github_app": [
+          "null"
+        ],
+        "pinned_comment": [
+          "null"
+        ],
+        "reactions": [
+          "object"
+        ],
+        "reactions.+1": [
+          "number"
+        ],
+        "reactions.-1": [
+          "number"
+        ],
+        "reactions.confused": [
+          "number"
+        ],
+        "reactions.eyes": [
+          "number"
+        ],
+        "reactions.heart": [
+          "number"
+        ],
+        "reactions.hooray": [
+          "number"
+        ],
+        "reactions.laugh": [
+          "number"
+        ],
+        "reactions.rocket": [
+          "number"
+        ],
+        "reactions.total_count": [
+          "number"
+        ],
+        "reactions.url": [
+          "string"
+        ],
+        "repository_url": [
+          "string"
+        ],
+        "state": [
+          "string"
+        ],
+        "state_reason": [
+          "string"
+        ],
+        "status": [
+          "object"
+        ],
+        "status.category": [
+          "string"
+        ],
+        "status.id": [
+          "number"
+        ],
+        "status.name": [
+          "string"
+        ],
+        "sub_issues_summary": [
+          "object"
+        ],
+        "sub_issues_summary.completed": [
+          "number"
+        ],
+        "sub_issues_summary.percent_completed": [
+          "number"
+        ],
+        "sub_issues_summary.total": [
+          "number"
+        ],
+        "timeline_url": [
+          "string"
+        ],
+        "title": [
+          "string"
+        ],
+        "type": [
+          "null"
+        ],
+        "updated_at": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ],
+        "user": [
+          "object"
+        ],
+        "user.avatar_url": [
+          "string"
+        ],
+        "user.events_url": [
+          "string"
+        ],
+        "user.followers_url": [
+          "string"
+        ],
+        "user.following_url": [
+          "string"
+        ],
+        "user.gists_url": [
+          "string"
+        ],
+        "user.gravatar_id": [
+          "string"
+        ],
+        "user.html_url": [
+          "string"
+        ],
+        "user.id": [
+          "number"
+        ],
+        "user.login": [
+          "string"
+        ],
+        "user.node_id": [
+          "string"
+        ],
+        "user.organizations_url": [
+          "string"
+        ],
+        "user.received_events_url": [
+          "string"
+        ],
+        "user.repos_url": [
+          "string"
+        ],
+        "user.site_admin": [
+          "boolean"
+        ],
+        "user.starred_url": [
+          "string"
+        ],
+        "user.subscriptions_url": [
+          "string"
+        ],
+        "user.type": [
+          "string"
+        ],
+        "user.url": [
+          "string"
+        ],
+        "user.user_view_type": [
+          "string"
+        ]
+      },
+      "values": {
+        "title": "Edited <run>",
+        "labels[].name": [
+          "fidelity-<run>"
+        ],
+        "labels[].color": [
+          "0e8a16"
+        ],
+        "labels[].description": [
+          null
+        ],
+        "state": "closed",
+        "locked": false,
+        "comments": 1,
+        "status.name": "Done",
+        "body": "Created by fidelity_check."
+      },
+      "compare_values": true
+    },
+    {
+      "name": "reopen issue",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": [
+          "deprecation"
+        ]
+      },
+      "shape": {
+        "active_lock_reason": [
+          "null"
+        ],
+        "assignee": [
+          "null"
+        ],
+        "assignees": [
+          "array"
+        ],
+        "author_association": [
+          "string"
+        ],
+        "body": [
+          "string"
+        ],
+        "closed_at": [
+          "null"
+        ],
+        "closed_by": [
+          "null"
+        ],
+        "comments": [
+          "number"
+        ],
+        "comments_url": [
+          "string"
+        ],
+        "created_at": [
+          "string"
+        ],
+        "events_url": [
+          "string"
+        ],
+        "html_url": [
+          "string"
+        ],
+        "id": [
+          "number"
+        ],
+        "issue_dependencies_summary": [
+          "object"
+        ],
+        "issue_dependencies_summary.blocked_by": [
+          "number"
+        ],
+        "issue_dependencies_summary.blocking": [
+          "number"
+        ],
+        "issue_dependencies_summary.total_blocked_by": [
+          "number"
+        ],
+        "issue_dependencies_summary.total_blocking": [
+          "number"
+        ],
+        "issue_field_values": [
+          "array"
+        ],
+        "labels": [
+          "array"
+        ],
+        "labels[].archived_at": [
+          "null"
+        ],
+        "labels[].archived_by": [
+          "null"
+        ],
+        "labels[].color": [
+          "string"
+        ],
+        "labels[].default": [
+          "boolean"
+        ],
+        "labels[].description": [
+          "null"
+        ],
+        "labels[].id": [
+          "number"
+        ],
+        "labels[].name": [
+          "string"
+        ],
+        "labels[].node_id": [
+          "string"
+        ],
+        "labels[].url": [
+          "string"
+        ],
+        "labels_url": [
+          "string"
+        ],
+        "locked": [
+          "boolean"
+        ],
+        "milestone": [
+          "null"
+        ],
+        "node_id": [
+          "string"
+        ],
+        "number": [
+          "number"
+        ],
+        "performed_via_github_app": [
+          "null"
+        ],
+        "pinned_comment": [
+          "null"
+        ],
+        "reactions": [
+          "object"
+        ],
+        "reactions.+1": [
+          "number"
+        ],
+        "reactions.-1": [
+          "number"
+        ],
+        "reactions.confused": [
+          "number"
+        ],
+        "reactions.eyes": [
+          "number"
+        ],
+        "reactions.heart": [
+          "number"
+        ],
+        "reactions.hooray": [
+          "number"
+        ],
+        "reactions.laugh": [
+          "number"
+        ],
+        "reactions.rocket": [
+          "number"
+        ],
+        "reactions.total_count": [
+          "number"
+        ],
+        "reactions.url": [
+          "string"
+        ],
+        "repository_url": [
+          "string"
+        ],
+        "state": [
+          "string"
+        ],
+        "state_reason": [
+          "string"
+        ],
+        "status": [
+          "object"
+        ],
+        "status.category": [
+          "string"
+        ],
+        "status.id": [
+          "number"
+        ],
+        "status.name": [
+          "string"
+        ],
+        "sub_issues_summary": [
+          "object"
+        ],
+        "sub_issues_summary.completed": [
+          "number"
+        ],
+        "sub_issues_summary.percent_completed": [
+          "number"
+        ],
+        "sub_issues_summary.total": [
+          "number"
+        ],
+        "timeline_url": [
+          "string"
+        ],
+        "title": [
+          "string"
+        ],
+        "type": [
+          "null"
+        ],
+        "updated_at": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ],
+        "user": [
+          "object"
+        ],
+        "user.avatar_url": [
+          "string"
+        ],
+        "user.events_url": [
+          "string"
+        ],
+        "user.followers_url": [
+          "string"
+        ],
+        "user.following_url": [
+          "string"
+        ],
+        "user.gists_url": [
+          "string"
+        ],
+        "user.gravatar_id": [
+          "string"
+        ],
+        "user.html_url": [
+          "string"
+        ],
+        "user.id": [
+          "number"
+        ],
+        "user.login": [
+          "string"
+        ],
+        "user.node_id": [
+          "string"
+        ],
+        "user.organizations_url": [
+          "string"
+        ],
+        "user.received_events_url": [
+          "string"
+        ],
+        "user.repos_url": [
+          "string"
+        ],
+        "user.site_admin": [
+          "boolean"
+        ],
+        "user.starred_url": [
+          "string"
+        ],
+        "user.subscriptions_url": [
+          "string"
+        ],
+        "user.type": [
+          "string"
+        ],
+        "user.url": [
+          "string"
+        ],
+        "user.user_view_type": [
+          "string"
+        ]
+      },
+      "values": {
+        "title": "Edited <run>",
+        "labels[].name": [
+          "fidelity-<run>"
+        ],
+        "labels[].color": [
+          "0e8a16"
+        ],
+        "labels[].description": [
+          null
+        ],
+        "state": "open",
+        "locked": false,
+        "comments": 1,
+        "status.name": "Backlog",
+        "body": "Created by fidelity_check."
+      },
+      "compare_values": true
+    },
+    {
+      "name": "list issues per_page=1",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": [
+          "next"
+        ]
+      },
+      "shape": {
+        "[].active_lock_reason": [
+          "null"
+        ],
+        "[].assignee": [
+          "null"
+        ],
+        "[].assignees": [
+          "array"
+        ],
+        "[].author_association": [
+          "string"
+        ],
+        "[].body": [
+          "string"
+        ],
+        "[].closed_at": [
+          "null"
+        ],
+        "[].closed_by": [
+          "null"
+        ],
+        "[].comments": [
+          "number"
+        ],
+        "[].comments_url": [
+          "string"
+        ],
+        "[].created_at": [
+          "string"
+        ],
+        "[].events_url": [
+          "string"
+        ],
+        "[].html_url": [
+          "string"
+        ],
+        "[].id": [
+          "number"
+        ],
+        "[].issue_dependencies_summary": [
+          "object"
+        ],
+        "[].issue_dependencies_summary.blocked_by": [
+          "number"
+        ],
+        "[].issue_dependencies_summary.blocking": [
+          "number"
+        ],
+        "[].issue_dependencies_summary.total_blocked_by": [
+          "number"
+        ],
+        "[].issue_dependencies_summary.total_blocking": [
+          "number"
+        ],
+        "[].issue_field_values": [
+          "array"
+        ],
+        "[].labels": [
+          "array"
+        ],
+        "[].labels[].archived_at": [
+          "null"
+        ],
+        "[].labels[].archived_by": [
+          "null"
+        ],
+        "[].labels[].color": [
+          "string"
+        ],
+        "[].labels[].default": [
+          "boolean"
+        ],
+        "[].labels[].description": [
+          "null"
+        ],
+        "[].labels[].id": [
+          "number"
+        ],
+        "[].labels[].name": [
+          "string"
+        ],
+        "[].labels[].node_id": [
+          "string"
+        ],
+        "[].labels[].url": [
+          "string"
+        ],
+        "[].labels_url": [
+          "string"
+        ],
+        "[].locked": [
+          "boolean"
+        ],
+        "[].milestone": [
+          "null"
+        ],
+        "[].node_id": [
+          "string"
+        ],
+        "[].number": [
+          "number"
+        ],
+        "[].performed_via_github_app": [
+          "null"
+        ],
+        "[].pinned_comment": [
+          "null"
+        ],
+        "[].reactions": [
+          "object"
+        ],
+        "[].reactions.+1": [
+          "number"
+        ],
+        "[].reactions.-1": [
+          "number"
+        ],
+        "[].reactions.confused": [
+          "number"
+        ],
+        "[].reactions.eyes": [
+          "number"
+        ],
+        "[].reactions.heart": [
+          "number"
+        ],
+        "[].reactions.hooray": [
+          "number"
+        ],
+        "[].reactions.laugh": [
+          "number"
+        ],
+        "[].reactions.rocket": [
+          "number"
+        ],
+        "[].reactions.total_count": [
+          "number"
+        ],
+        "[].reactions.url": [
+          "string"
+        ],
+        "[].repository_url": [
+          "string"
+        ],
+        "[].state": [
+          "string"
+        ],
+        "[].state_reason": [
+          "string"
+        ],
+        "[].status": [
+          "object"
+        ],
+        "[].status.category": [
+          "string"
+        ],
+        "[].status.id": [
+          "number"
+        ],
+        "[].status.name": [
+          "string"
+        ],
+        "[].sub_issues_summary": [
+          "object"
+        ],
+        "[].sub_issues_summary.completed": [
+          "number"
+        ],
+        "[].sub_issues_summary.percent_completed": [
+          "number"
+        ],
+        "[].sub_issues_summary.total": [
+          "number"
+        ],
+        "[].timeline_url": [
+          "string"
+        ],
+        "[].title": [
+          "string"
+        ],
+        "[].type": [
+          "null"
+        ],
+        "[].updated_at": [
+          "string"
+        ],
+        "[].url": [
+          "string"
+        ],
+        "[].user": [
+          "object"
+        ],
+        "[].user.avatar_url": [
+          "string"
+        ],
+        "[].user.events_url": [
+          "string"
+        ],
+        "[].user.followers_url": [
+          "string"
+        ],
+        "[].user.following_url": [
+          "string"
+        ],
+        "[].user.gists_url": [
+          "string"
+        ],
+        "[].user.gravatar_id": [
+          "string"
+        ],
+        "[].user.html_url": [
+          "string"
+        ],
+        "[].user.id": [
+          "number"
+        ],
+        "[].user.login": [
+          "string"
+        ],
+        "[].user.node_id": [
+          "string"
+        ],
+        "[].user.organizations_url": [
+          "string"
+        ],
+        "[].user.received_events_url": [
+          "string"
+        ],
+        "[].user.repos_url": [
+          "string"
+        ],
+        "[].user.site_admin": [
+          "boolean"
+        ],
+        "[].user.starred_url": [
+          "string"
+        ],
+        "[].user.subscriptions_url": [
+          "string"
+        ],
+        "[].user.type": [
+          "string"
+        ],
+        "[].user.url": [
+          "string"
+        ],
+        "[].user.user_view_type": [
+          "string"
+        ]
+      },
+      "values": {},
+      "compare_values": false
+    },
+    {
+      "name": "delete label",
+      "status": 204,
+      "headers": {
+        "content_type": "",
+        "link_rels": []
+      },
+      "shape": {},
+      "values": {},
+      "compare_values": true
+    },
+    {
+      "name": "get ready PR",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "_links": [
+          "object"
+        ],
+        "_links.comments": [
+          "object"
+        ],
+        "_links.comments.href": [
+          "string"
+        ],
+        "_links.commits": [
+          "object"
+        ],
+        "_links.commits.href": [
+          "string"
+        ],
+        "_links.html": [
+          "object"
+        ],
+        "_links.html.href": [
+          "string"
+        ],
+        "_links.issue": [
+          "object"
+        ],
+        "_links.issue.href": [
+          "string"
+        ],
+        "_links.review_comment": [
+          "object"
+        ],
+        "_links.review_comment.href": [
+          "string"
+        ],
+        "_links.review_comments": [
+          "object"
+        ],
+        "_links.review_comments.href": [
+          "string"
+        ],
+        "_links.self": [
+          "object"
+        ],
+        "_links.self.href": [
+          "string"
+        ],
+        "_links.statuses": [
+          "object"
+        ],
+        "_links.statuses.href": [
+          "string"
+        ],
+        "active_lock_reason": [
+          "null"
+        ],
+        "additions": [
+          "number"
+        ],
+        "assignee": [
+          "null"
+        ],
+        "assignees": [
+          "array"
+        ],
+        "author_association": [
+          "string"
+        ],
+        "auto_merge": [
+          "null"
+        ],
+        "base": [
+          "object"
+        ],
+        "base.label": [
+          "string"
+        ],
+        "base.ref": [
+          "string"
+        ],
+        "base.repo": [
+          "object"
+        ],
+        "base.repo.allow_forking": [
+          "boolean"
+        ],
+        "base.repo.archive_url": [
+          "string"
+        ],
+        "base.repo.archived": [
+          "boolean"
+        ],
+        "base.repo.assignees_url": [
+          "string"
+        ],
+        "base.repo.blobs_url": [
+          "string"
+        ],
+        "base.repo.branches_url": [
+          "string"
+        ],
+        "base.repo.clone_url": [
+          "string"
+        ],
+        "base.repo.collaborators_url": [
+          "string"
+        ],
+        "base.repo.comments_url": [
+          "string"
+        ],
+        "base.repo.commits_url": [
+          "string"
+        ],
+        "base.repo.compare_url": [
+          "string"
+        ],
+        "base.repo.contents_url": [
+          "string"
+        ],
+        "base.repo.contributors_url": [
+          "string"
+        ],
+        "base.repo.created_at": [
+          "string"
+        ],
+        "base.repo.default_branch": [
+          "string"
+        ],
+        "base.repo.deployments_url": [
+          "string"
+        ],
+        "base.repo.description": [
+          "null"
+        ],
+        "base.repo.disabled": [
+          "boolean"
+        ],
+        "base.repo.downloads_url": [
+          "string"
+        ],
+        "base.repo.events_url": [
+          "string"
+        ],
+        "base.repo.fork": [
+          "boolean"
+        ],
+        "base.repo.forks": [
+          "number"
+        ],
+        "base.repo.forks_count": [
+          "number"
+        ],
+        "base.repo.forks_url": [
+          "string"
+        ],
+        "base.repo.full_name": [
+          "string"
+        ],
+        "base.repo.git_commits_url": [
+          "string"
+        ],
+        "base.repo.git_refs_url": [
+          "string"
+        ],
+        "base.repo.git_tags_url": [
+          "string"
+        ],
+        "base.repo.git_url": [
+          "string"
+        ],
+        "base.repo.has_discussions": [
+          "boolean"
+        ],
+        "base.repo.has_downloads": [
+          "boolean"
+        ],
+        "base.repo.has_issues": [
+          "boolean"
+        ],
+        "base.repo.has_pages": [
+          "boolean"
+        ],
+        "base.repo.has_projects": [
+          "boolean"
+        ],
+        "base.repo.has_pull_requests": [
+          "boolean"
+        ],
+        "base.repo.has_wiki": [
+          "boolean"
+        ],
+        "base.repo.homepage": [
+          "null"
+        ],
+        "base.repo.hooks_url": [
+          "string"
+        ],
+        "base.repo.html_url": [
+          "string"
+        ],
+        "base.repo.id": [
+          "number"
+        ],
+        "base.repo.is_template": [
+          "boolean"
+        ],
+        "base.repo.issue_comment_url": [
+          "string"
+        ],
+        "base.repo.issue_events_url": [
+          "string"
+        ],
+        "base.repo.issues_url": [
+          "string"
+        ],
+        "base.repo.keys_url": [
+          "string"
+        ],
+        "base.repo.labels_url": [
+          "string"
+        ],
+        "base.repo.language": [
+          "null"
+        ],
+        "base.repo.languages_url": [
+          "string"
+        ],
+        "base.repo.license": [
+          "null"
+        ],
+        "base.repo.merges_url": [
+          "string"
+        ],
+        "base.repo.milestones_url": [
+          "string"
+        ],
+        "base.repo.mirror_url": [
+          "null"
+        ],
+        "base.repo.name": [
+          "string"
+        ],
+        "base.repo.node_id": [
+          "string"
+        ],
+        "base.repo.notifications_url": [
+          "string"
+        ],
+        "base.repo.open_issues": [
+          "number"
+        ],
+        "base.repo.open_issues_count": [
+          "number"
+        ],
+        "base.repo.owner": [
+          "object"
+        ],
+        "base.repo.private": [
+          "boolean"
+        ],
+        "base.repo.pull_request_creation_policy": [
+          "string"
+        ],
+        "base.repo.pulls_url": [
+          "string"
+        ],
+        "base.repo.pushed_at": [
+          "string"
+        ],
+        "base.repo.releases_url": [
+          "string"
+        ],
+        "base.repo.size": [
+          "number"
+        ],
+        "base.repo.ssh_url": [
+          "string"
+        ],
+        "base.repo.stargazers_count": [
+          "number"
+        ],
+        "base.repo.stargazers_url": [
+          "string"
+        ],
+        "base.repo.statuses_url": [
+          "string"
+        ],
+        "base.repo.subscribers_url": [
+          "string"
+        ],
+        "base.repo.subscription_url": [
+          "string"
+        ],
+        "base.repo.svn_url": [
+          "string"
+        ],
+        "base.repo.tags_url": [
+          "string"
+        ],
+        "base.repo.teams_url": [
+          "string"
+        ],
+        "base.repo.topics": [
+          "array"
+        ],
+        "base.repo.trees_url": [
+          "string"
+        ],
+        "base.repo.updated_at": [
+          "string"
+        ],
+        "base.repo.url": [
+          "string"
+        ],
+        "base.repo.visibility": [
+          "string"
+        ],
+        "base.repo.watchers": [
+          "number"
+        ],
+        "base.repo.watchers_count": [
+          "number"
+        ],
+        "base.repo.web_commit_signoff_required": [
+          "boolean"
+        ],
+        "base.sha": [
+          "string"
+        ],
+        "base.user": [
+          "object"
+        ],
+        "base.user.avatar_url": [
+          "string"
+        ],
+        "base.user.events_url": [
+          "string"
+        ],
+        "base.user.followers_url": [
+          "string"
+        ],
+        "base.user.following_url": [
+          "string"
+        ],
+        "base.user.gists_url": [
+          "string"
+        ],
+        "base.user.gravatar_id": [
+          "string"
+        ],
+        "base.user.html_url": [
+          "string"
+        ],
+        "base.user.id": [
+          "number"
+        ],
+        "base.user.login": [
+          "string"
+        ],
+        "base.user.node_id": [
+          "string"
+        ],
+        "base.user.organizations_url": [
+          "string"
+        ],
+        "base.user.received_events_url": [
+          "string"
+        ],
+        "base.user.repos_url": [
+          "string"
+        ],
+        "base.user.site_admin": [
+          "boolean"
+        ],
+        "base.user.starred_url": [
+          "string"
+        ],
+        "base.user.subscriptions_url": [
+          "string"
+        ],
+        "base.user.type": [
+          "string"
+        ],
+        "base.user.url": [
+          "string"
+        ],
+        "base.user.user_view_type": [
+          "string"
+        ],
+        "body": [
+          "null"
+        ],
+        "changed_files": [
+          "number"
+        ],
+        "closed_at": [
+          "null"
+        ],
+        "comments": [
+          "number"
+        ],
+        "comments_url": [
+          "string"
+        ],
+        "commits": [
+          "number"
+        ],
+        "commits_url": [
+          "string"
+        ],
+        "created_at": [
+          "string"
+        ],
+        "deletions": [
+          "number"
+        ],
+        "diff_url": [
+          "string"
+        ],
+        "draft": [
+          "boolean"
+        ],
+        "head": [
+          "object"
+        ],
+        "head.label": [
+          "string"
+        ],
+        "head.ref": [
+          "string"
+        ],
+        "head.repo": [
+          "object"
+        ],
+        "head.repo.allow_forking": [
+          "boolean"
+        ],
+        "head.repo.archive_url": [
+          "string"
+        ],
+        "head.repo.archived": [
+          "boolean"
+        ],
+        "head.repo.assignees_url": [
+          "string"
+        ],
+        "head.repo.blobs_url": [
+          "string"
+        ],
+        "head.repo.branches_url": [
+          "string"
+        ],
+        "head.repo.clone_url": [
+          "string"
+        ],
+        "head.repo.collaborators_url": [
+          "string"
+        ],
+        "head.repo.comments_url": [
+          "string"
+        ],
+        "head.repo.commits_url": [
+          "string"
+        ],
+        "head.repo.compare_url": [
+          "string"
+        ],
+        "head.repo.contents_url": [
+          "string"
+        ],
+        "head.repo.contributors_url": [
+          "string"
+        ],
+        "head.repo.created_at": [
+          "string"
+        ],
+        "head.repo.default_branch": [
+          "string"
+        ],
+        "head.repo.deployments_url": [
+          "string"
+        ],
+        "head.repo.description": [
+          "null"
+        ],
+        "head.repo.disabled": [
+          "boolean"
+        ],
+        "head.repo.downloads_url": [
+          "string"
+        ],
+        "head.repo.events_url": [
+          "string"
+        ],
+        "head.repo.fork": [
+          "boolean"
+        ],
+        "head.repo.forks": [
+          "number"
+        ],
+        "head.repo.forks_count": [
+          "number"
+        ],
+        "head.repo.forks_url": [
+          "string"
+        ],
+        "head.repo.full_name": [
+          "string"
+        ],
+        "head.repo.git_commits_url": [
+          "string"
+        ],
+        "head.repo.git_refs_url": [
+          "string"
+        ],
+        "head.repo.git_tags_url": [
+          "string"
+        ],
+        "head.repo.git_url": [
+          "string"
+        ],
+        "head.repo.has_discussions": [
+          "boolean"
+        ],
+        "head.repo.has_downloads": [
+          "boolean"
+        ],
+        "head.repo.has_issues": [
+          "boolean"
+        ],
+        "head.repo.has_pages": [
+          "boolean"
+        ],
+        "head.repo.has_projects": [
+          "boolean"
+        ],
+        "head.repo.has_pull_requests": [
+          "boolean"
+        ],
+        "head.repo.has_wiki": [
+          "boolean"
+        ],
+        "head.repo.homepage": [
+          "null"
+        ],
+        "head.repo.hooks_url": [
+          "string"
+        ],
+        "head.repo.html_url": [
+          "string"
+        ],
+        "head.repo.id": [
+          "number"
+        ],
+        "head.repo.is_template": [
+          "boolean"
+        ],
+        "head.repo.issue_comment_url": [
+          "string"
+        ],
+        "head.repo.issue_events_url": [
+          "string"
+        ],
+        "head.repo.issues_url": [
+          "string"
+        ],
+        "head.repo.keys_url": [
+          "string"
+        ],
+        "head.repo.labels_url": [
+          "string"
+        ],
+        "head.repo.language": [
+          "null"
+        ],
+        "head.repo.languages_url": [
+          "string"
+        ],
+        "head.repo.license": [
+          "null"
+        ],
+        "head.repo.merges_url": [
+          "string"
+        ],
+        "head.repo.milestones_url": [
+          "string"
+        ],
+        "head.repo.mirror_url": [
+          "null"
+        ],
+        "head.repo.name": [
+          "string"
+        ],
+        "head.repo.node_id": [
+          "string"
+        ],
+        "head.repo.notifications_url": [
+          "string"
+        ],
+        "head.repo.open_issues": [
+          "number"
+        ],
+        "head.repo.open_issues_count": [
+          "number"
+        ],
+        "head.repo.owner": [
+          "object"
+        ],
+        "head.repo.private": [
+          "boolean"
+        ],
+        "head.repo.pull_request_creation_policy": [
+          "string"
+        ],
+        "head.repo.pulls_url": [
+          "string"
+        ],
+        "head.repo.pushed_at": [
+          "string"
+        ],
+        "head.repo.releases_url": [
+          "string"
+        ],
+        "head.repo.size": [
+          "number"
+        ],
+        "head.repo.ssh_url": [
+          "string"
+        ],
+        "head.repo.stargazers_count": [
+          "number"
+        ],
+        "head.repo.stargazers_url": [
+          "string"
+        ],
+        "head.repo.statuses_url": [
+          "string"
+        ],
+        "head.repo.subscribers_url": [
+          "string"
+        ],
+        "head.repo.subscription_url": [
+          "string"
+        ],
+        "head.repo.svn_url": [
+          "string"
+        ],
+        "head.repo.tags_url": [
+          "string"
+        ],
+        "head.repo.teams_url": [
+          "string"
+        ],
+        "head.repo.topics": [
+          "array"
+        ],
+        "head.repo.trees_url": [
+          "string"
+        ],
+        "head.repo.updated_at": [
+          "string"
+        ],
+        "head.repo.url": [
+          "string"
+        ],
+        "head.repo.visibility": [
+          "string"
+        ],
+        "head.repo.watchers": [
+          "number"
+        ],
+        "head.repo.watchers_count": [
+          "number"
+        ],
+        "head.repo.web_commit_signoff_required": [
+          "boolean"
+        ],
+        "head.sha": [
+          "string"
+        ],
+        "head.user": [
+          "object"
+        ],
+        "head.user.avatar_url": [
+          "string"
+        ],
+        "head.user.events_url": [
+          "string"
+        ],
+        "head.user.followers_url": [
+          "string"
+        ],
+        "head.user.following_url": [
+          "string"
+        ],
+        "head.user.gists_url": [
+          "string"
+        ],
+        "head.user.gravatar_id": [
+          "string"
+        ],
+        "head.user.html_url": [
+          "string"
+        ],
+        "head.user.id": [
+          "number"
+        ],
+        "head.user.login": [
+          "string"
+        ],
+        "head.user.node_id": [
+          "string"
+        ],
+        "head.user.organizations_url": [
+          "string"
+        ],
+        "head.user.received_events_url": [
+          "string"
+        ],
+        "head.user.repos_url": [
+          "string"
+        ],
+        "head.user.site_admin": [
+          "boolean"
+        ],
+        "head.user.starred_url": [
+          "string"
+        ],
+        "head.user.subscriptions_url": [
+          "string"
+        ],
+        "head.user.type": [
+          "string"
+        ],
+        "head.user.url": [
+          "string"
+        ],
+        "head.user.user_view_type": [
+          "string"
+        ],
+        "html_url": [
+          "string"
+        ],
+        "id": [
+          "number"
+        ],
+        "issue_url": [
+          "string"
+        ],
+        "labels": [
+          "array"
+        ],
+        "locked": [
+          "boolean"
+        ],
+        "maintainer_can_modify": [
+          "boolean"
+        ],
+        "merge_commit_sha": [
+          "string"
+        ],
+        "mergeable": [
+          "boolean"
+        ],
+        "mergeable_state": [
+          "string"
+        ],
+        "merged": [
+          "boolean"
+        ],
+        "merged_at": [
+          "null"
+        ],
+        "merged_by": [
+          "null"
+        ],
+        "milestone": [
+          "null"
+        ],
+        "node_id": [
+          "string"
+        ],
+        "number": [
+          "number"
+        ],
+        "patch_url": [
+          "string"
+        ],
+        "rebaseable": [
+          "boolean"
+        ],
+        "requested_reviewers": [
+          "array"
+        ],
+        "requested_teams": [
+          "array"
+        ],
+        "review_comment_url": [
+          "string"
+        ],
+        "review_comments": [
+          "number"
+        ],
+        "review_comments_url": [
+          "string"
+        ],
+        "state": [
+          "string"
+        ],
+        "statuses_url": [
+          "string"
+        ],
+        "title": [
+          "string"
+        ],
+        "updated_at": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ],
+        "user": [
+          "object"
+        ],
+        "user.avatar_url": [
+          "string"
+        ],
+        "user.events_url": [
+          "string"
+        ],
+        "user.followers_url": [
+          "string"
+        ],
+        "user.following_url": [
+          "string"
+        ],
+        "user.gists_url": [
+          "string"
+        ],
+        "user.gravatar_id": [
+          "string"
+        ],
+        "user.html_url": [
+          "string"
+        ],
+        "user.id": [
+          "number"
+        ],
+        "user.login": [
+          "string"
+        ],
+        "user.node_id": [
+          "string"
+        ],
+        "user.organizations_url": [
+          "string"
+        ],
+        "user.received_events_url": [
+          "string"
+        ],
+        "user.repos_url": [
+          "string"
+        ],
+        "user.site_admin": [
+          "boolean"
+        ],
+        "user.starred_url": [
+          "string"
+        ],
+        "user.subscriptions_url": [
+          "string"
+        ],
+        "user.type": [
+          "string"
+        ],
+        "user.url": [
+          "string"
+        ],
+        "user.user_view_type": [
+          "string"
+        ]
+      },
+      "values": {
+        "state": "open",
+        "draft": false,
+        "merged": false
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get draft PR",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "_links": [
+          "object"
+        ],
+        "_links.comments": [
+          "object"
+        ],
+        "_links.comments.href": [
+          "string"
+        ],
+        "_links.commits": [
+          "object"
+        ],
+        "_links.commits.href": [
+          "string"
+        ],
+        "_links.html": [
+          "object"
+        ],
+        "_links.html.href": [
+          "string"
+        ],
+        "_links.issue": [
+          "object"
+        ],
+        "_links.issue.href": [
+          "string"
+        ],
+        "_links.review_comment": [
+          "object"
+        ],
+        "_links.review_comment.href": [
+          "string"
+        ],
+        "_links.review_comments": [
+          "object"
+        ],
+        "_links.review_comments.href": [
+          "string"
+        ],
+        "_links.self": [
+          "object"
+        ],
+        "_links.self.href": [
+          "string"
+        ],
+        "_links.statuses": [
+          "object"
+        ],
+        "_links.statuses.href": [
+          "string"
+        ],
+        "active_lock_reason": [
+          "null"
+        ],
+        "additions": [
+          "number"
+        ],
+        "assignee": [
+          "null"
+        ],
+        "assignees": [
+          "array"
+        ],
+        "author_association": [
+          "string"
+        ],
+        "auto_merge": [
+          "null"
+        ],
+        "base": [
+          "object"
+        ],
+        "base.label": [
+          "string"
+        ],
+        "base.ref": [
+          "string"
+        ],
+        "base.repo": [
+          "object"
+        ],
+        "base.repo.allow_forking": [
+          "boolean"
+        ],
+        "base.repo.archive_url": [
+          "string"
+        ],
+        "base.repo.archived": [
+          "boolean"
+        ],
+        "base.repo.assignees_url": [
+          "string"
+        ],
+        "base.repo.blobs_url": [
+          "string"
+        ],
+        "base.repo.branches_url": [
+          "string"
+        ],
+        "base.repo.clone_url": [
+          "string"
+        ],
+        "base.repo.collaborators_url": [
+          "string"
+        ],
+        "base.repo.comments_url": [
+          "string"
+        ],
+        "base.repo.commits_url": [
+          "string"
+        ],
+        "base.repo.compare_url": [
+          "string"
+        ],
+        "base.repo.contents_url": [
+          "string"
+        ],
+        "base.repo.contributors_url": [
+          "string"
+        ],
+        "base.repo.created_at": [
+          "string"
+        ],
+        "base.repo.default_branch": [
+          "string"
+        ],
+        "base.repo.deployments_url": [
+          "string"
+        ],
+        "base.repo.description": [
+          "null"
+        ],
+        "base.repo.disabled": [
+          "boolean"
+        ],
+        "base.repo.downloads_url": [
+          "string"
+        ],
+        "base.repo.events_url": [
+          "string"
+        ],
+        "base.repo.fork": [
+          "boolean"
+        ],
+        "base.repo.forks": [
+          "number"
+        ],
+        "base.repo.forks_count": [
+          "number"
+        ],
+        "base.repo.forks_url": [
+          "string"
+        ],
+        "base.repo.full_name": [
+          "string"
+        ],
+        "base.repo.git_commits_url": [
+          "string"
+        ],
+        "base.repo.git_refs_url": [
+          "string"
+        ],
+        "base.repo.git_tags_url": [
+          "string"
+        ],
+        "base.repo.git_url": [
+          "string"
+        ],
+        "base.repo.has_discussions": [
+          "boolean"
+        ],
+        "base.repo.has_downloads": [
+          "boolean"
+        ],
+        "base.repo.has_issues": [
+          "boolean"
+        ],
+        "base.repo.has_pages": [
+          "boolean"
+        ],
+        "base.repo.has_projects": [
+          "boolean"
+        ],
+        "base.repo.has_pull_requests": [
+          "boolean"
+        ],
+        "base.repo.has_wiki": [
+          "boolean"
+        ],
+        "base.repo.homepage": [
+          "null"
+        ],
+        "base.repo.hooks_url": [
+          "string"
+        ],
+        "base.repo.html_url": [
+          "string"
+        ],
+        "base.repo.id": [
+          "number"
+        ],
+        "base.repo.is_template": [
+          "boolean"
+        ],
+        "base.repo.issue_comment_url": [
+          "string"
+        ],
+        "base.repo.issue_events_url": [
+          "string"
+        ],
+        "base.repo.issues_url": [
+          "string"
+        ],
+        "base.repo.keys_url": [
+          "string"
+        ],
+        "base.repo.labels_url": [
+          "string"
+        ],
+        "base.repo.language": [
+          "null"
+        ],
+        "base.repo.languages_url": [
+          "string"
+        ],
+        "base.repo.license": [
+          "null"
+        ],
+        "base.repo.merges_url": [
+          "string"
+        ],
+        "base.repo.milestones_url": [
+          "string"
+        ],
+        "base.repo.mirror_url": [
+          "null"
+        ],
+        "base.repo.name": [
+          "string"
+        ],
+        "base.repo.node_id": [
+          "string"
+        ],
+        "base.repo.notifications_url": [
+          "string"
+        ],
+        "base.repo.open_issues": [
+          "number"
+        ],
+        "base.repo.open_issues_count": [
+          "number"
+        ],
+        "base.repo.owner": [
+          "object"
+        ],
+        "base.repo.private": [
+          "boolean"
+        ],
+        "base.repo.pull_request_creation_policy": [
+          "string"
+        ],
+        "base.repo.pulls_url": [
+          "string"
+        ],
+        "base.repo.pushed_at": [
+          "string"
+        ],
+        "base.repo.releases_url": [
+          "string"
+        ],
+        "base.repo.size": [
+          "number"
+        ],
+        "base.repo.ssh_url": [
+          "string"
+        ],
+        "base.repo.stargazers_count": [
+          "number"
+        ],
+        "base.repo.stargazers_url": [
+          "string"
+        ],
+        "base.repo.statuses_url": [
+          "string"
+        ],
+        "base.repo.subscribers_url": [
+          "string"
+        ],
+        "base.repo.subscription_url": [
+          "string"
+        ],
+        "base.repo.svn_url": [
+          "string"
+        ],
+        "base.repo.tags_url": [
+          "string"
+        ],
+        "base.repo.teams_url": [
+          "string"
+        ],
+        "base.repo.topics": [
+          "array"
+        ],
+        "base.repo.trees_url": [
+          "string"
+        ],
+        "base.repo.updated_at": [
+          "string"
+        ],
+        "base.repo.url": [
+          "string"
+        ],
+        "base.repo.visibility": [
+          "string"
+        ],
+        "base.repo.watchers": [
+          "number"
+        ],
+        "base.repo.watchers_count": [
+          "number"
+        ],
+        "base.repo.web_commit_signoff_required": [
+          "boolean"
+        ],
+        "base.sha": [
+          "string"
+        ],
+        "base.user": [
+          "object"
+        ],
+        "base.user.avatar_url": [
+          "string"
+        ],
+        "base.user.events_url": [
+          "string"
+        ],
+        "base.user.followers_url": [
+          "string"
+        ],
+        "base.user.following_url": [
+          "string"
+        ],
+        "base.user.gists_url": [
+          "string"
+        ],
+        "base.user.gravatar_id": [
+          "string"
+        ],
+        "base.user.html_url": [
+          "string"
+        ],
+        "base.user.id": [
+          "number"
+        ],
+        "base.user.login": [
+          "string"
+        ],
+        "base.user.node_id": [
+          "string"
+        ],
+        "base.user.organizations_url": [
+          "string"
+        ],
+        "base.user.received_events_url": [
+          "string"
+        ],
+        "base.user.repos_url": [
+          "string"
+        ],
+        "base.user.site_admin": [
+          "boolean"
+        ],
+        "base.user.starred_url": [
+          "string"
+        ],
+        "base.user.subscriptions_url": [
+          "string"
+        ],
+        "base.user.type": [
+          "string"
+        ],
+        "base.user.url": [
+          "string"
+        ],
+        "base.user.user_view_type": [
+          "string"
+        ],
+        "body": [
+          "null"
+        ],
+        "changed_files": [
+          "number"
+        ],
+        "closed_at": [
+          "null"
+        ],
+        "comments": [
+          "number"
+        ],
+        "comments_url": [
+          "string"
+        ],
+        "commits": [
+          "number"
+        ],
+        "commits_url": [
+          "string"
+        ],
+        "created_at": [
+          "string"
+        ],
+        "deletions": [
+          "number"
+        ],
+        "diff_url": [
+          "string"
+        ],
+        "draft": [
+          "boolean"
+        ],
+        "head": [
+          "object"
+        ],
+        "head.label": [
+          "string"
+        ],
+        "head.ref": [
+          "string"
+        ],
+        "head.repo": [
+          "object"
+        ],
+        "head.repo.allow_forking": [
+          "boolean"
+        ],
+        "head.repo.archive_url": [
+          "string"
+        ],
+        "head.repo.archived": [
+          "boolean"
+        ],
+        "head.repo.assignees_url": [
+          "string"
+        ],
+        "head.repo.blobs_url": [
+          "string"
+        ],
+        "head.repo.branches_url": [
+          "string"
+        ],
+        "head.repo.clone_url": [
+          "string"
+        ],
+        "head.repo.collaborators_url": [
+          "string"
+        ],
+        "head.repo.comments_url": [
+          "string"
+        ],
+        "head.repo.commits_url": [
+          "string"
+        ],
+        "head.repo.compare_url": [
+          "string"
+        ],
+        "head.repo.contents_url": [
+          "string"
+        ],
+        "head.repo.contributors_url": [
+          "string"
+        ],
+        "head.repo.created_at": [
+          "string"
+        ],
+        "head.repo.default_branch": [
+          "string"
+        ],
+        "head.repo.deployments_url": [
+          "string"
+        ],
+        "head.repo.description": [
+          "null"
+        ],
+        "head.repo.disabled": [
+          "boolean"
+        ],
+        "head.repo.downloads_url": [
+          "string"
+        ],
+        "head.repo.events_url": [
+          "string"
+        ],
+        "head.repo.fork": [
+          "boolean"
+        ],
+        "head.repo.forks": [
+          "number"
+        ],
+        "head.repo.forks_count": [
+          "number"
+        ],
+        "head.repo.forks_url": [
+          "string"
+        ],
+        "head.repo.full_name": [
+          "string"
+        ],
+        "head.repo.git_commits_url": [
+          "string"
+        ],
+        "head.repo.git_refs_url": [
+          "string"
+        ],
+        "head.repo.git_tags_url": [
+          "string"
+        ],
+        "head.repo.git_url": [
+          "string"
+        ],
+        "head.repo.has_discussions": [
+          "boolean"
+        ],
+        "head.repo.has_downloads": [
+          "boolean"
+        ],
+        "head.repo.has_issues": [
+          "boolean"
+        ],
+        "head.repo.has_pages": [
+          "boolean"
+        ],
+        "head.repo.has_projects": [
+          "boolean"
+        ],
+        "head.repo.has_pull_requests": [
+          "boolean"
+        ],
+        "head.repo.has_wiki": [
+          "boolean"
+        ],
+        "head.repo.homepage": [
+          "null"
+        ],
+        "head.repo.hooks_url": [
+          "string"
+        ],
+        "head.repo.html_url": [
+          "string"
+        ],
+        "head.repo.id": [
+          "number"
+        ],
+        "head.repo.is_template": [
+          "boolean"
+        ],
+        "head.repo.issue_comment_url": [
+          "string"
+        ],
+        "head.repo.issue_events_url": [
+          "string"
+        ],
+        "head.repo.issues_url": [
+          "string"
+        ],
+        "head.repo.keys_url": [
+          "string"
+        ],
+        "head.repo.labels_url": [
+          "string"
+        ],
+        "head.repo.language": [
+          "null"
+        ],
+        "head.repo.languages_url": [
+          "string"
+        ],
+        "head.repo.license": [
+          "null"
+        ],
+        "head.repo.merges_url": [
+          "string"
+        ],
+        "head.repo.milestones_url": [
+          "string"
+        ],
+        "head.repo.mirror_url": [
+          "null"
+        ],
+        "head.repo.name": [
+          "string"
+        ],
+        "head.repo.node_id": [
+          "string"
+        ],
+        "head.repo.notifications_url": [
+          "string"
+        ],
+        "head.repo.open_issues": [
+          "number"
+        ],
+        "head.repo.open_issues_count": [
+          "number"
+        ],
+        "head.repo.owner": [
+          "object"
+        ],
+        "head.repo.private": [
+          "boolean"
+        ],
+        "head.repo.pull_request_creation_policy": [
+          "string"
+        ],
+        "head.repo.pulls_url": [
+          "string"
+        ],
+        "head.repo.pushed_at": [
+          "string"
+        ],
+        "head.repo.releases_url": [
+          "string"
+        ],
+        "head.repo.size": [
+          "number"
+        ],
+        "head.repo.ssh_url": [
+          "string"
+        ],
+        "head.repo.stargazers_count": [
+          "number"
+        ],
+        "head.repo.stargazers_url": [
+          "string"
+        ],
+        "head.repo.statuses_url": [
+          "string"
+        ],
+        "head.repo.subscribers_url": [
+          "string"
+        ],
+        "head.repo.subscription_url": [
+          "string"
+        ],
+        "head.repo.svn_url": [
+          "string"
+        ],
+        "head.repo.tags_url": [
+          "string"
+        ],
+        "head.repo.teams_url": [
+          "string"
+        ],
+        "head.repo.topics": [
+          "array"
+        ],
+        "head.repo.trees_url": [
+          "string"
+        ],
+        "head.repo.updated_at": [
+          "string"
+        ],
+        "head.repo.url": [
+          "string"
+        ],
+        "head.repo.visibility": [
+          "string"
+        ],
+        "head.repo.watchers": [
+          "number"
+        ],
+        "head.repo.watchers_count": [
+          "number"
+        ],
+        "head.repo.web_commit_signoff_required": [
+          "boolean"
+        ],
+        "head.sha": [
+          "string"
+        ],
+        "head.user": [
+          "object"
+        ],
+        "head.user.avatar_url": [
+          "string"
+        ],
+        "head.user.events_url": [
+          "string"
+        ],
+        "head.user.followers_url": [
+          "string"
+        ],
+        "head.user.following_url": [
+          "string"
+        ],
+        "head.user.gists_url": [
+          "string"
+        ],
+        "head.user.gravatar_id": [
+          "string"
+        ],
+        "head.user.html_url": [
+          "string"
+        ],
+        "head.user.id": [
+          "number"
+        ],
+        "head.user.login": [
+          "string"
+        ],
+        "head.user.node_id": [
+          "string"
+        ],
+        "head.user.organizations_url": [
+          "string"
+        ],
+        "head.user.received_events_url": [
+          "string"
+        ],
+        "head.user.repos_url": [
+          "string"
+        ],
+        "head.user.site_admin": [
+          "boolean"
+        ],
+        "head.user.starred_url": [
+          "string"
+        ],
+        "head.user.subscriptions_url": [
+          "string"
+        ],
+        "head.user.type": [
+          "string"
+        ],
+        "head.user.url": [
+          "string"
+        ],
+        "head.user.user_view_type": [
+          "string"
+        ],
+        "html_url": [
+          "string"
+        ],
+        "id": [
+          "number"
+        ],
+        "issue_url": [
+          "string"
+        ],
+        "labels": [
+          "array"
+        ],
+        "locked": [
+          "boolean"
+        ],
+        "maintainer_can_modify": [
+          "boolean"
+        ],
+        "merge_commit_sha": [
+          "string"
+        ],
+        "mergeable": [
+          "boolean"
+        ],
+        "mergeable_state": [
+          "string"
+        ],
+        "merged": [
+          "boolean"
+        ],
+        "merged_at": [
+          "null"
+        ],
+        "merged_by": [
+          "null"
+        ],
+        "milestone": [
+          "null"
+        ],
+        "node_id": [
+          "string"
+        ],
+        "number": [
+          "number"
+        ],
+        "patch_url": [
+          "string"
+        ],
+        "rebaseable": [
+          "boolean"
+        ],
+        "requested_reviewers": [
+          "array"
+        ],
+        "requested_teams": [
+          "array"
+        ],
+        "review_comment_url": [
+          "string"
+        ],
+        "review_comments": [
+          "number"
+        ],
+        "review_comments_url": [
+          "string"
+        ],
+        "state": [
+          "string"
+        ],
+        "statuses_url": [
+          "string"
+        ],
+        "title": [
+          "string"
+        ],
+        "updated_at": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ],
+        "user": [
+          "object"
+        ],
+        "user.avatar_url": [
+          "string"
+        ],
+        "user.events_url": [
+          "string"
+        ],
+        "user.followers_url": [
+          "string"
+        ],
+        "user.following_url": [
+          "string"
+        ],
+        "user.gists_url": [
+          "string"
+        ],
+        "user.gravatar_id": [
+          "string"
+        ],
+        "user.html_url": [
+          "string"
+        ],
+        "user.id": [
+          "number"
+        ],
+        "user.login": [
+          "string"
+        ],
+        "user.node_id": [
+          "string"
+        ],
+        "user.organizations_url": [
+          "string"
+        ],
+        "user.received_events_url": [
+          "string"
+        ],
+        "user.repos_url": [
+          "string"
+        ],
+        "user.site_admin": [
+          "boolean"
+        ],
+        "user.starred_url": [
+          "string"
+        ],
+        "user.subscriptions_url": [
+          "string"
+        ],
+        "user.type": [
+          "string"
+        ],
+        "user.url": [
+          "string"
+        ],
+        "user.user_view_type": [
+          "string"
+        ]
+      },
+      "values": {
+        "state": "open",
+        "draft": true,
+        "merged": false
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get missing PR",
+      "status": 404,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "documentation_url": [
+          "string"
+        ],
+        "message": [
+          "string"
+        ],
+        "status": [
+          "string"
+        ]
+      },
+      "values": {
+        "message": "Not Found"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "list open PRs",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "[]._links": [
+          "object"
+        ],
+        "[]._links.comments": [
+          "object"
+        ],
+        "[]._links.comments.href": [
+          "string"
+        ],
+        "[]._links.commits": [
+          "object"
+        ],
+        "[]._links.commits.href": [
+          "string"
+        ],
+        "[]._links.html": [
+          "object"
+        ],
+        "[]._links.html.href": [
+          "string"
+        ],
+        "[]._links.issue": [
+          "object"
+        ],
+        "[]._links.issue.href": [
+          "string"
+        ],
+        "[]._links.review_comment": [
+          "object"
+        ],
+        "[]._links.review_comment.href": [
+          "string"
+        ],
+        "[]._links.review_comments": [
+          "object"
+        ],
+        "[]._links.review_comments.href": [
+          "string"
+        ],
+        "[]._links.self": [
+          "object"
+        ],
+        "[]._links.self.href": [
+          "string"
+        ],
+        "[]._links.statuses": [
+          "object"
+        ],
+        "[]._links.statuses.href": [
+          "string"
+        ],
+        "[].active_lock_reason": [
+          "null"
+        ],
+        "[].assignee": [
+          "null"
+        ],
+        "[].assignees": [
+          "array"
+        ],
+        "[].author_association": [
+          "string"
+        ],
+        "[].auto_merge": [
+          "null"
+        ],
+        "[].base": [
+          "object"
+        ],
+        "[].base.label": [
+          "string"
+        ],
+        "[].base.ref": [
+          "string"
+        ],
+        "[].base.repo": [
+          "object"
+        ],
+        "[].base.repo.allow_forking": [
+          "boolean"
+        ],
+        "[].base.repo.archive_url": [
+          "string"
+        ],
+        "[].base.repo.archived": [
+          "boolean"
+        ],
+        "[].base.repo.assignees_url": [
+          "string"
+        ],
+        "[].base.repo.blobs_url": [
+          "string"
+        ],
+        "[].base.repo.branches_url": [
+          "string"
+        ],
+        "[].base.repo.clone_url": [
+          "string"
+        ],
+        "[].base.repo.collaborators_url": [
+          "string"
+        ],
+        "[].base.repo.comments_url": [
+          "string"
+        ],
+        "[].base.repo.commits_url": [
+          "string"
+        ],
+        "[].base.repo.compare_url": [
+          "string"
+        ],
+        "[].base.repo.contents_url": [
+          "string"
+        ],
+        "[].base.repo.contributors_url": [
+          "string"
+        ],
+        "[].base.repo.created_at": [
+          "string"
+        ],
+        "[].base.repo.default_branch": [
+          "string"
+        ],
+        "[].base.repo.deployments_url": [
+          "string"
+        ],
+        "[].base.repo.description": [
+          "null"
+        ],
+        "[].base.repo.disabled": [
+          "boolean"
+        ],
+        "[].base.repo.downloads_url": [
+          "string"
+        ],
+        "[].base.repo.events_url": [
+          "string"
+        ],
+        "[].base.repo.fork": [
+          "boolean"
+        ],
+        "[].base.repo.forks": [
+          "number"
+        ],
+        "[].base.repo.forks_count": [
+          "number"
+        ],
+        "[].base.repo.forks_url": [
+          "string"
+        ],
+        "[].base.repo.full_name": [
+          "string"
+        ],
+        "[].base.repo.git_commits_url": [
+          "string"
+        ],
+        "[].base.repo.git_refs_url": [
+          "string"
+        ],
+        "[].base.repo.git_tags_url": [
+          "string"
+        ],
+        "[].base.repo.git_url": [
+          "string"
+        ],
+        "[].base.repo.has_discussions": [
+          "boolean"
+        ],
+        "[].base.repo.has_downloads": [
+          "boolean"
+        ],
+        "[].base.repo.has_issues": [
+          "boolean"
+        ],
+        "[].base.repo.has_pages": [
+          "boolean"
+        ],
+        "[].base.repo.has_projects": [
+          "boolean"
+        ],
+        "[].base.repo.has_pull_requests": [
+          "boolean"
+        ],
+        "[].base.repo.has_wiki": [
+          "boolean"
+        ],
+        "[].base.repo.homepage": [
+          "null"
+        ],
+        "[].base.repo.hooks_url": [
+          "string"
+        ],
+        "[].base.repo.html_url": [
+          "string"
+        ],
+        "[].base.repo.id": [
+          "number"
+        ],
+        "[].base.repo.is_template": [
+          "boolean"
+        ],
+        "[].base.repo.issue_comment_url": [
+          "string"
+        ],
+        "[].base.repo.issue_events_url": [
+          "string"
+        ],
+        "[].base.repo.issues_url": [
+          "string"
+        ],
+        "[].base.repo.keys_url": [
+          "string"
+        ],
+        "[].base.repo.labels_url": [
+          "string"
+        ],
+        "[].base.repo.language": [
+          "null"
+        ],
+        "[].base.repo.languages_url": [
+          "string"
+        ],
+        "[].base.repo.license": [
+          "null"
+        ],
+        "[].base.repo.merges_url": [
+          "string"
+        ],
+        "[].base.repo.milestones_url": [
+          "string"
+        ],
+        "[].base.repo.mirror_url": [
+          "null"
+        ],
+        "[].base.repo.name": [
+          "string"
+        ],
+        "[].base.repo.node_id": [
+          "string"
+        ],
+        "[].base.repo.notifications_url": [
+          "string"
+        ],
+        "[].base.repo.open_issues": [
+          "number"
+        ],
+        "[].base.repo.open_issues_count": [
+          "number"
+        ],
+        "[].base.repo.owner": [
+          "object"
+        ],
+        "[].base.repo.private": [
+          "boolean"
+        ],
+        "[].base.repo.pull_request_creation_policy": [
+          "string"
+        ],
+        "[].base.repo.pulls_url": [
+          "string"
+        ],
+        "[].base.repo.pushed_at": [
+          "string"
+        ],
+        "[].base.repo.releases_url": [
+          "string"
+        ],
+        "[].base.repo.size": [
+          "number"
+        ],
+        "[].base.repo.ssh_url": [
+          "string"
+        ],
+        "[].base.repo.stargazers_count": [
+          "number"
+        ],
+        "[].base.repo.stargazers_url": [
+          "string"
+        ],
+        "[].base.repo.statuses_url": [
+          "string"
+        ],
+        "[].base.repo.subscribers_url": [
+          "string"
+        ],
+        "[].base.repo.subscription_url": [
+          "string"
+        ],
+        "[].base.repo.svn_url": [
+          "string"
+        ],
+        "[].base.repo.tags_url": [
+          "string"
+        ],
+        "[].base.repo.teams_url": [
+          "string"
+        ],
+        "[].base.repo.topics": [
+          "array"
+        ],
+        "[].base.repo.trees_url": [
+          "string"
+        ],
+        "[].base.repo.updated_at": [
+          "string"
+        ],
+        "[].base.repo.url": [
+          "string"
+        ],
+        "[].base.repo.visibility": [
+          "string"
+        ],
+        "[].base.repo.watchers": [
+          "number"
+        ],
+        "[].base.repo.watchers_count": [
+          "number"
+        ],
+        "[].base.repo.web_commit_signoff_required": [
+          "boolean"
+        ],
+        "[].base.sha": [
+          "string"
+        ],
+        "[].base.user": [
+          "object"
+        ],
+        "[].base.user.avatar_url": [
+          "string"
+        ],
+        "[].base.user.events_url": [
+          "string"
+        ],
+        "[].base.user.followers_url": [
+          "string"
+        ],
+        "[].base.user.following_url": [
+          "string"
+        ],
+        "[].base.user.gists_url": [
+          "string"
+        ],
+        "[].base.user.gravatar_id": [
+          "string"
+        ],
+        "[].base.user.html_url": [
+          "string"
+        ],
+        "[].base.user.id": [
+          "number"
+        ],
+        "[].base.user.login": [
+          "string"
+        ],
+        "[].base.user.node_id": [
+          "string"
+        ],
+        "[].base.user.organizations_url": [
+          "string"
+        ],
+        "[].base.user.received_events_url": [
+          "string"
+        ],
+        "[].base.user.repos_url": [
+          "string"
+        ],
+        "[].base.user.site_admin": [
+          "boolean"
+        ],
+        "[].base.user.starred_url": [
+          "string"
+        ],
+        "[].base.user.subscriptions_url": [
+          "string"
+        ],
+        "[].base.user.type": [
+          "string"
+        ],
+        "[].base.user.url": [
+          "string"
+        ],
+        "[].base.user.user_view_type": [
+          "string"
+        ],
+        "[].body": [
+          "null"
+        ],
+        "[].closed_at": [
+          "null"
+        ],
+        "[].comments_url": [
+          "string"
+        ],
+        "[].commits_url": [
+          "string"
+        ],
+        "[].created_at": [
+          "string"
+        ],
+        "[].diff_url": [
+          "string"
+        ],
+        "[].draft": [
+          "boolean"
+        ],
+        "[].head": [
+          "object"
+        ],
+        "[].head.label": [
+          "string"
+        ],
+        "[].head.ref": [
+          "string"
+        ],
+        "[].head.repo": [
+          "object"
+        ],
+        "[].head.repo.allow_forking": [
+          "boolean"
+        ],
+        "[].head.repo.archive_url": [
+          "string"
+        ],
+        "[].head.repo.archived": [
+          "boolean"
+        ],
+        "[].head.repo.assignees_url": [
+          "string"
+        ],
+        "[].head.repo.blobs_url": [
+          "string"
+        ],
+        "[].head.repo.branches_url": [
+          "string"
+        ],
+        "[].head.repo.clone_url": [
+          "string"
+        ],
+        "[].head.repo.collaborators_url": [
+          "string"
+        ],
+        "[].head.repo.comments_url": [
+          "string"
+        ],
+        "[].head.repo.commits_url": [
+          "string"
+        ],
+        "[].head.repo.compare_url": [
+          "string"
+        ],
+        "[].head.repo.contents_url": [
+          "string"
+        ],
+        "[].head.repo.contributors_url": [
+          "string"
+        ],
+        "[].head.repo.created_at": [
+          "string"
+        ],
+        "[].head.repo.default_branch": [
+          "string"
+        ],
+        "[].head.repo.deployments_url": [
+          "string"
+        ],
+        "[].head.repo.description": [
+          "null"
+        ],
+        "[].head.repo.disabled": [
+          "boolean"
+        ],
+        "[].head.repo.downloads_url": [
+          "string"
+        ],
+        "[].head.repo.events_url": [
+          "string"
+        ],
+        "[].head.repo.fork": [
+          "boolean"
+        ],
+        "[].head.repo.forks": [
+          "number"
+        ],
+        "[].head.repo.forks_count": [
+          "number"
+        ],
+        "[].head.repo.forks_url": [
+          "string"
+        ],
+        "[].head.repo.full_name": [
+          "string"
+        ],
+        "[].head.repo.git_commits_url": [
+          "string"
+        ],
+        "[].head.repo.git_refs_url": [
+          "string"
+        ],
+        "[].head.repo.git_tags_url": [
+          "string"
+        ],
+        "[].head.repo.git_url": [
+          "string"
+        ],
+        "[].head.repo.has_discussions": [
+          "boolean"
+        ],
+        "[].head.repo.has_downloads": [
+          "boolean"
+        ],
+        "[].head.repo.has_issues": [
+          "boolean"
+        ],
+        "[].head.repo.has_pages": [
+          "boolean"
+        ],
+        "[].head.repo.has_projects": [
+          "boolean"
+        ],
+        "[].head.repo.has_pull_requests": [
+          "boolean"
+        ],
+        "[].head.repo.has_wiki": [
+          "boolean"
+        ],
+        "[].head.repo.homepage": [
+          "null"
+        ],
+        "[].head.repo.hooks_url": [
+          "string"
+        ],
+        "[].head.repo.html_url": [
+          "string"
+        ],
+        "[].head.repo.id": [
+          "number"
+        ],
+        "[].head.repo.is_template": [
+          "boolean"
+        ],
+        "[].head.repo.issue_comment_url": [
+          "string"
+        ],
+        "[].head.repo.issue_events_url": [
+          "string"
+        ],
+        "[].head.repo.issues_url": [
+          "string"
+        ],
+        "[].head.repo.keys_url": [
+          "string"
+        ],
+        "[].head.repo.labels_url": [
+          "string"
+        ],
+        "[].head.repo.language": [
+          "null"
+        ],
+        "[].head.repo.languages_url": [
+          "string"
+        ],
+        "[].head.repo.license": [
+          "null"
+        ],
+        "[].head.repo.merges_url": [
+          "string"
+        ],
+        "[].head.repo.milestones_url": [
+          "string"
+        ],
+        "[].head.repo.mirror_url": [
+          "null"
+        ],
+        "[].head.repo.name": [
+          "string"
+        ],
+        "[].head.repo.node_id": [
+          "string"
+        ],
+        "[].head.repo.notifications_url": [
+          "string"
+        ],
+        "[].head.repo.open_issues": [
+          "number"
+        ],
+        "[].head.repo.open_issues_count": [
+          "number"
+        ],
+        "[].head.repo.owner": [
+          "object"
+        ],
+        "[].head.repo.private": [
+          "boolean"
+        ],
+        "[].head.repo.pull_request_creation_policy": [
+          "string"
+        ],
+        "[].head.repo.pulls_url": [
+          "string"
+        ],
+        "[].head.repo.pushed_at": [
+          "string"
+        ],
+        "[].head.repo.releases_url": [
+          "string"
+        ],
+        "[].head.repo.size": [
+          "number"
+        ],
+        "[].head.repo.ssh_url": [
+          "string"
+        ],
+        "[].head.repo.stargazers_count": [
+          "number"
+        ],
+        "[].head.repo.stargazers_url": [
+          "string"
+        ],
+        "[].head.repo.statuses_url": [
+          "string"
+        ],
+        "[].head.repo.subscribers_url": [
+          "string"
+        ],
+        "[].head.repo.subscription_url": [
+          "string"
+        ],
+        "[].head.repo.svn_url": [
+          "string"
+        ],
+        "[].head.repo.tags_url": [
+          "string"
+        ],
+        "[].head.repo.teams_url": [
+          "string"
+        ],
+        "[].head.repo.topics": [
+          "array"
+        ],
+        "[].head.repo.trees_url": [
+          "string"
+        ],
+        "[].head.repo.updated_at": [
+          "string"
+        ],
+        "[].head.repo.url": [
+          "string"
+        ],
+        "[].head.repo.visibility": [
+          "string"
+        ],
+        "[].head.repo.watchers": [
+          "number"
+        ],
+        "[].head.repo.watchers_count": [
+          "number"
+        ],
+        "[].head.repo.web_commit_signoff_required": [
+          "boolean"
+        ],
+        "[].head.sha": [
+          "string"
+        ],
+        "[].head.user": [
+          "object"
+        ],
+        "[].head.user.avatar_url": [
+          "string"
+        ],
+        "[].head.user.events_url": [
+          "string"
+        ],
+        "[].head.user.followers_url": [
+          "string"
+        ],
+        "[].head.user.following_url": [
+          "string"
+        ],
+        "[].head.user.gists_url": [
+          "string"
+        ],
+        "[].head.user.gravatar_id": [
+          "string"
+        ],
+        "[].head.user.html_url": [
+          "string"
+        ],
+        "[].head.user.id": [
+          "number"
+        ],
+        "[].head.user.login": [
+          "string"
+        ],
+        "[].head.user.node_id": [
+          "string"
+        ],
+        "[].head.user.organizations_url": [
+          "string"
+        ],
+        "[].head.user.received_events_url": [
+          "string"
+        ],
+        "[].head.user.repos_url": [
+          "string"
+        ],
+        "[].head.user.site_admin": [
+          "boolean"
+        ],
+        "[].head.user.starred_url": [
+          "string"
+        ],
+        "[].head.user.subscriptions_url": [
+          "string"
+        ],
+        "[].head.user.type": [
+          "string"
+        ],
+        "[].head.user.url": [
+          "string"
+        ],
+        "[].head.user.user_view_type": [
+          "string"
+        ],
+        "[].html_url": [
+          "string"
+        ],
+        "[].id": [
+          "number"
+        ],
+        "[].issue_url": [
+          "string"
+        ],
+        "[].labels": [
+          "array"
+        ],
+        "[].locked": [
+          "boolean"
+        ],
+        "[].merge_commit_sha": [
+          "string"
+        ],
+        "[].merged_at": [
+          "null"
+        ],
+        "[].milestone": [
+          "null"
+        ],
+        "[].node_id": [
+          "string"
+        ],
+        "[].number": [
+          "number"
+        ],
+        "[].patch_url": [
+          "string"
+        ],
+        "[].requested_reviewers": [
+          "array"
+        ],
+        "[].requested_teams": [
+          "array"
+        ],
+        "[].review_comment_url": [
+          "string"
+        ],
+        "[].review_comments_url": [
+          "string"
+        ],
+        "[].state": [
+          "string"
+        ],
+        "[].statuses_url": [
+          "string"
+        ],
+        "[].title": [
+          "string"
+        ],
+        "[].updated_at": [
+          "string"
+        ],
+        "[].url": [
+          "string"
+        ],
+        "[].user": [
+          "object"
+        ],
+        "[].user.avatar_url": [
+          "string"
+        ],
+        "[].user.events_url": [
+          "string"
+        ],
+        "[].user.followers_url": [
+          "string"
+        ],
+        "[].user.following_url": [
+          "string"
+        ],
+        "[].user.gists_url": [
+          "string"
+        ],
+        "[].user.gravatar_id": [
+          "string"
+        ],
+        "[].user.html_url": [
+          "string"
+        ],
+        "[].user.id": [
+          "number"
+        ],
+        "[].user.login": [
+          "string"
+        ],
+        "[].user.node_id": [
+          "string"
+        ],
+        "[].user.organizations_url": [
+          "string"
+        ],
+        "[].user.received_events_url": [
+          "string"
+        ],
+        "[].user.repos_url": [
+          "string"
+        ],
+        "[].user.site_admin": [
+          "boolean"
+        ],
+        "[].user.starred_url": [
+          "string"
+        ],
+        "[].user.subscriptions_url": [
+          "string"
+        ],
+        "[].user.type": [
+          "string"
+        ],
+        "[].user.url": [
+          "string"
+        ],
+        "[].user.user_view_type": [
+          "string"
+        ]
+      },
+      "values": {},
+      "compare_values": false
+    },
+    {
+      "name": "list PR reviews",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {},
+      "values": {},
+      "compare_values": false
+    },
+    {
+      "name": "comment review on PR",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "_links": [
+          "object"
+        ],
+        "_links.html": [
+          "object"
+        ],
+        "_links.html.href": [
+          "string"
+        ],
+        "_links.pull_request": [
+          "object"
+        ],
+        "_links.pull_request.href": [
+          "string"
+        ],
+        "author_association": [
+          "string"
+        ],
+        "body": [
+          "string"
+        ],
+        "commit_id": [
+          "string"
+        ],
+        "copilot_code_review_effort": [
+          "null"
+        ],
+        "html_url": [
+          "string"
+        ],
+        "id": [
+          "number"
+        ],
+        "is_copilot_code_review": [
+          "boolean"
+        ],
+        "node_id": [
+          "string"
+        ],
+        "pull_request_url": [
+          "string"
+        ],
+        "state": [
+          "string"
+        ],
+        "submitted_at": [
+          "string"
+        ],
+        "user": [
+          "object"
+        ],
+        "user.avatar_url": [
+          "string"
+        ],
+        "user.events_url": [
+          "string"
+        ],
+        "user.followers_url": [
+          "string"
+        ],
+        "user.following_url": [
+          "string"
+        ],
+        "user.gists_url": [
+          "string"
+        ],
+        "user.gravatar_id": [
+          "string"
+        ],
+        "user.html_url": [
+          "string"
+        ],
+        "user.id": [
+          "number"
+        ],
+        "user.login": [
+          "string"
+        ],
+        "user.node_id": [
+          "string"
+        ],
+        "user.organizations_url": [
+          "string"
+        ],
+        "user.received_events_url": [
+          "string"
+        ],
+        "user.repos_url": [
+          "string"
+        ],
+        "user.site_admin": [
+          "boolean"
+        ],
+        "user.starred_url": [
+          "string"
+        ],
+        "user.subscriptions_url": [
+          "string"
+        ],
+        "user.type": [
+          "string"
+        ],
+        "user.url": [
+          "string"
+        ],
+        "user.user_view_type": [
+          "string"
+        ]
+      },
+      "values": {
+        "body": "Review <run>",
+        "state": "COMMENTED"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "approve own PR",
+      "status": 422,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "documentation_url": [
+          "string"
+        ],
+        "errors": [
+          "array"
+        ],
+        "message": [
+          "string"
+        ],
+        "status": [
+          "string"
+        ]
+      },
+      "values": {
+        "message": "Unprocessable Entity"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "merge draft PR",
+      "status": 405,
+      "headers": {
+        "content_type": "application/json",
+        "link_rels": []
+      },
+      "shape": {
+        "documentation_url": [
+          "string"
+        ],
+        "message": [
+          "string"
+        ],
+        "status": [
+          "string"
+        ]
+      },
+      "values": {
+        "message": "Pull Request is still a draft"
+      },
+      "compare_values": true
+    }
+  ]
+}
