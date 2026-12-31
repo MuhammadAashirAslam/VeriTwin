@@ -95,16 +95,16 @@ def _error_response(err: GitHubAPIError) -> JSONResponse:
     )
 
 
-async def _parse_json_body(request: Request, *, error_status: int = 400) -> dict[str, Any]:
+async def _parse_json_body(request: Request) -> dict[str, Any]:
     raw = await request.body()
     if not raw or not raw.strip():
         return {}
     try:
         decoded = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise GitHubAPIError(error_status, f"Problems parsing JSON: {exc}") from exc
+        raise GitHubAPIError(400, "Problems parsing JSON") from exc
     if not isinstance(decoded, dict):
-        raise GitHubAPIError(error_status, "Request body should be a JSON object.")
+        raise GitHubAPIError(422, "Invalid request.\n\nBody should be a JSON object.")
     return decoded
 
 
@@ -120,7 +120,7 @@ async def _parse_labels_payload(request: Request) -> list[str]:
     try:
         decoded = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise GitHubAPIError(400, f"Problems parsing JSON: {exc}") from exc
+        raise GitHubAPIError(400, "Problems parsing JSON") from exc
     if isinstance(decoded, list):
         return [str(item) for item in decoded]
     if isinstance(decoded, dict) and isinstance(decoded.get("labels"), list):
@@ -1633,7 +1633,7 @@ class GitHubTwin(BaseTwin):
         async def create_label(owner: str, repo: str, request: Request) -> JSONResponse:
             try:
                 resolve_github_actor(request.headers.get("authorization"), required=True)
-                payload = await _parse_json_body(request, error_status=422)
+                payload = await _parse_json_body(request)
                 raw_name = payload.get("name")
                 if not isinstance(raw_name, str) or not raw_name.strip():
                     raise GitHubAPIError(
@@ -2187,7 +2187,7 @@ class GitHubTwin(BaseTwin):
         async def create_pull_request(owner: str, repo: str, request: Request) -> JSONResponse:
             try:
                 actor = resolve_github_actor(request.headers.get("authorization"), required=True)
-                payload = await _parse_json_body(request, error_status=422)
+                payload = await _parse_json_body(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
                 pr_obj = _create_pr_record(conn, repo_row, actor, payload)
@@ -2231,7 +2231,7 @@ class GitHubTwin(BaseTwin):
                     resource="PullRequest",
                     field="pull_number",
                 )
-                payload = await _parse_json_body(request, error_status=422)
+                payload = await _parse_json_body(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
                 pr_obj = _update_pr_record(conn, repo_row, pull_num, payload)

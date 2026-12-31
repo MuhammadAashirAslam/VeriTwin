@@ -647,3 +647,48 @@ async def test_github_pr_accessible_via_issue_endpoints(github_env: GitHubClient
         headers=auth,
     )
     assert missing_patch.status_code == 404
+
+
+async def test_github_malformed_and_non_object_json_status_consistency(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {
+        "Authorization": "Bearer actor:maintainer",
+        "Content-Type": "application/json",
+    }
+
+    issue = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "JSON parsing test"},
+        headers=auth,
+    )
+    assert issue.status_code == 201
+    issue_num = issue.json()["number"]
+
+    pr = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "PR JSON parsing test", "head": "feat/json"},
+        headers=auth,
+    )
+    assert pr.status_code == 201
+    pr_num = pr.json()["number"]
+
+    endpoints = [
+        ("POST", "/github/repos/acme/support/labels"),
+        ("POST", "/github/repos/acme/support/issues"),
+        ("PATCH", f"/github/repos/acme/support/issues/{issue_num}"),
+        ("POST", f"/github/repos/acme/support/issues/{issue_num}/comments"),
+        ("POST", "/github/repos/acme/support/pulls"),
+        ("PATCH", f"/github/repos/acme/support/pulls/{pr_num}"),
+    ]
+
+    for method, path in endpoints:
+        bad_syntax = await client.request(method, path, content=b"{bad json", headers=auth)
+        assert bad_syntax.status_code == 400, f"{method} {path} -> {bad_syntax.status_code}"
+        assert bad_syntax.json()["message"] == "Problems parsing JSON"
+        assert bad_syntax.json()["status"] == "400"
+
+        non_obj = await client.request(method, path, json=["not-an-object"], headers=auth)
+        assert non_obj.status_code == 422, f"{method} {path} -> {non_obj.status_code}"
+        assert non_obj.json()["status"] == "422"
