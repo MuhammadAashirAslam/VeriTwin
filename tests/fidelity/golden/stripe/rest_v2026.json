@@ -1,0 +1,3696 @@
+{
+  "meta": {
+    "base_url": "https://api.stripe.com",
+    "recorded_at": "2026-12-31T15:03:12Z",
+    "case_count": 40
+  },
+  "cases": [
+    {
+      "name": "no api key",
+      "status": 401,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": false,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "invalid api key",
+      "status": 401,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": false,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create customer",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "address": [
+          "null"
+        ],
+        "balance": [
+          "number"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "null"
+        ],
+        "customer_account": [
+          "null"
+        ],
+        "default_source": [
+          "null"
+        ],
+        "delinquent": [
+          "boolean"
+        ],
+        "description": [
+          "null"
+        ],
+        "discount": [
+          "null"
+        ],
+        "email": [
+          "string"
+        ],
+        "id": [
+          "string"
+        ],
+        "invoice_prefix": [
+          "string"
+        ],
+        "invoice_settings": [
+          "object"
+        ],
+        "invoice_settings.custom_fields": [
+          "null"
+        ],
+        "invoice_settings.default_payment_method": [
+          "null"
+        ],
+        "invoice_settings.footer": [
+          "null"
+        ],
+        "invoice_settings.rendering_options": [
+          "null"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "metadata.keep": [
+          "string"
+        ],
+        "metadata.remove": [
+          "string"
+        ],
+        "name": [
+          "string"
+        ],
+        "next_invoice_sequence": [
+          "number"
+        ],
+        "object": [
+          "string"
+        ],
+        "phone": [
+          "null"
+        ],
+        "preferred_locales": [
+          "array"
+        ],
+        "shipping": [
+          "null"
+        ],
+        "tax_exempt": [
+          "string"
+        ],
+        "test_clock": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "customer",
+        "currency": null,
+        "description": null,
+        "email": "fid-<run>@example.test",
+        "livemode": false,
+        "name": "Fidelity <run>"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get missing customer",
+      "status": 404,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.code": [
+          "string"
+        ],
+        "error.doc_url": [
+          "string"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.param": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.code": "resource_missing",
+        "error.param": "id",
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "list customers invalid limit",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "data": [
+          "array"
+        ],
+        "data[].address": [
+          "null"
+        ],
+        "data[].balance": [
+          "number"
+        ],
+        "data[].created": [
+          "number"
+        ],
+        "data[].currency": [
+          "null"
+        ],
+        "data[].customer_account": [
+          "null"
+        ],
+        "data[].default_source": [
+          "null"
+        ],
+        "data[].delinquent": [
+          "boolean"
+        ],
+        "data[].description": [
+          "null"
+        ],
+        "data[].discount": [
+          "null"
+        ],
+        "data[].email": [
+          "string"
+        ],
+        "data[].id": [
+          "string"
+        ],
+        "data[].invoice_prefix": [
+          "string"
+        ],
+        "data[].invoice_settings": [
+          "object"
+        ],
+        "data[].invoice_settings.custom_fields": [
+          "null"
+        ],
+        "data[].invoice_settings.default_payment_method": [
+          "null"
+        ],
+        "data[].invoice_settings.footer": [
+          "null"
+        ],
+        "data[].invoice_settings.rendering_options": [
+          "null"
+        ],
+        "data[].livemode": [
+          "boolean"
+        ],
+        "data[].metadata": [
+          "object"
+        ],
+        "data[].metadata.keep": [
+          "string"
+        ],
+        "data[].metadata.remove": [
+          "string"
+        ],
+        "data[].name": [
+          "string"
+        ],
+        "data[].next_invoice_sequence": [
+          "number"
+        ],
+        "data[].object": [
+          "string"
+        ],
+        "data[].phone": [
+          "null"
+        ],
+        "data[].preferred_locales": [
+          "array"
+        ],
+        "data[].shipping": [
+          "null"
+        ],
+        "data[].tax_exempt": [
+          "string"
+        ],
+        "data[].test_clock": [
+          "null"
+        ],
+        "has_more": [
+          "boolean"
+        ],
+        "object": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ]
+      },
+      "values": {
+        "object": "list",
+        "data[].object": [
+          "customer"
+        ],
+        "data[].currency": [
+          null
+        ],
+        "data[].description": [
+          null
+        ],
+        "data[].email": [
+          "fid-<run>@example.test"
+        ],
+        "data[].livemode": [
+          false
+        ],
+        "data[].name": [
+          "Fidelity <run>"
+        ],
+        "has_more": false,
+        "url": "/v1/customers"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "list customers conflicting cursors",
+      "status": 400,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.code": [
+          "string"
+        ],
+        "error.doc_url": [
+          "string"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.param": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.code": "resource_missing",
+        "error.param": "starting_after",
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get customer",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "address": [
+          "null"
+        ],
+        "balance": [
+          "number"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "null"
+        ],
+        "customer_account": [
+          "null"
+        ],
+        "default_source": [
+          "null"
+        ],
+        "delinquent": [
+          "boolean"
+        ],
+        "description": [
+          "null"
+        ],
+        "discount": [
+          "null"
+        ],
+        "email": [
+          "string"
+        ],
+        "id": [
+          "string"
+        ],
+        "invoice_prefix": [
+          "string"
+        ],
+        "invoice_settings": [
+          "object"
+        ],
+        "invoice_settings.custom_fields": [
+          "null"
+        ],
+        "invoice_settings.default_payment_method": [
+          "null"
+        ],
+        "invoice_settings.footer": [
+          "null"
+        ],
+        "invoice_settings.rendering_options": [
+          "null"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "metadata.keep": [
+          "string"
+        ],
+        "metadata.remove": [
+          "string"
+        ],
+        "name": [
+          "string"
+        ],
+        "next_invoice_sequence": [
+          "number"
+        ],
+        "object": [
+          "string"
+        ],
+        "phone": [
+          "null"
+        ],
+        "preferred_locales": [
+          "array"
+        ],
+        "shipping": [
+          "null"
+        ],
+        "tax_exempt": [
+          "string"
+        ],
+        "test_clock": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "customer",
+        "currency": null,
+        "description": null,
+        "email": "fid-<run>@example.test",
+        "livemode": false,
+        "name": "Fidelity <run>"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "update customer metadata",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "address": [
+          "null"
+        ],
+        "balance": [
+          "number"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "null"
+        ],
+        "customer_account": [
+          "null"
+        ],
+        "default_source": [
+          "null"
+        ],
+        "delinquent": [
+          "boolean"
+        ],
+        "description": [
+          "string"
+        ],
+        "discount": [
+          "null"
+        ],
+        "email": [
+          "string"
+        ],
+        "id": [
+          "string"
+        ],
+        "invoice_prefix": [
+          "string"
+        ],
+        "invoice_settings": [
+          "object"
+        ],
+        "invoice_settings.custom_fields": [
+          "null"
+        ],
+        "invoice_settings.default_payment_method": [
+          "null"
+        ],
+        "invoice_settings.footer": [
+          "null"
+        ],
+        "invoice_settings.rendering_options": [
+          "null"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "metadata.added": [
+          "string"
+        ],
+        "metadata.keep": [
+          "string"
+        ],
+        "name": [
+          "string"
+        ],
+        "next_invoice_sequence": [
+          "number"
+        ],
+        "object": [
+          "string"
+        ],
+        "phone": [
+          "null"
+        ],
+        "preferred_locales": [
+          "array"
+        ],
+        "shipping": [
+          "null"
+        ],
+        "tax_exempt": [
+          "string"
+        ],
+        "test_clock": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "customer",
+        "currency": null,
+        "description": "Updated <run>",
+        "email": "fid-<run>@example.test",
+        "livemode": false,
+        "name": "Fidelity <run>",
+        "metadata_keys": [
+          "added",
+          "keep"
+        ]
+      },
+      "compare_values": true
+    },
+    {
+      "name": "list customers limit=1",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "data": [
+          "array"
+        ],
+        "data[].address": [
+          "null"
+        ],
+        "data[].balance": [
+          "number"
+        ],
+        "data[].created": [
+          "number"
+        ],
+        "data[].currency": [
+          "null"
+        ],
+        "data[].customer_account": [
+          "null"
+        ],
+        "data[].default_source": [
+          "null"
+        ],
+        "data[].delinquent": [
+          "boolean"
+        ],
+        "data[].description": [
+          "string"
+        ],
+        "data[].discount": [
+          "null"
+        ],
+        "data[].email": [
+          "string"
+        ],
+        "data[].id": [
+          "string"
+        ],
+        "data[].invoice_prefix": [
+          "string"
+        ],
+        "data[].invoice_settings": [
+          "object"
+        ],
+        "data[].invoice_settings.custom_fields": [
+          "null"
+        ],
+        "data[].invoice_settings.default_payment_method": [
+          "null"
+        ],
+        "data[].invoice_settings.footer": [
+          "null"
+        ],
+        "data[].invoice_settings.rendering_options": [
+          "null"
+        ],
+        "data[].livemode": [
+          "boolean"
+        ],
+        "data[].metadata": [
+          "object"
+        ],
+        "data[].metadata.added": [
+          "string"
+        ],
+        "data[].metadata.keep": [
+          "string"
+        ],
+        "data[].name": [
+          "string"
+        ],
+        "data[].next_invoice_sequence": [
+          "number"
+        ],
+        "data[].object": [
+          "string"
+        ],
+        "data[].phone": [
+          "null"
+        ],
+        "data[].preferred_locales": [
+          "array"
+        ],
+        "data[].shipping": [
+          "null"
+        ],
+        "data[].tax_exempt": [
+          "string"
+        ],
+        "data[].test_clock": [
+          "null"
+        ],
+        "has_more": [
+          "boolean"
+        ],
+        "object": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ]
+      },
+      "values": {
+        "object": "list",
+        "data[].object": [
+          "customer"
+        ],
+        "url": "/v1/customers"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create product",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "active": [
+          "boolean"
+        ],
+        "attributes": [
+          "array"
+        ],
+        "created": [
+          "number"
+        ],
+        "default_price": [
+          "null"
+        ],
+        "description": [
+          "string"
+        ],
+        "id": [
+          "string"
+        ],
+        "images": [
+          "array"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "marketing_features": [
+          "array"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "name": [
+          "string"
+        ],
+        "object": [
+          "string"
+        ],
+        "package_dimensions": [
+          "null"
+        ],
+        "shippable": [
+          "null"
+        ],
+        "statement_descriptor": [
+          "null"
+        ],
+        "tax_code": [
+          "null"
+        ],
+        "tax_details": [
+          "null"
+        ],
+        "type": [
+          "string"
+        ],
+        "unit_label": [
+          "null"
+        ],
+        "updated": [
+          "number"
+        ],
+        "url": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "product",
+        "description": "Desc <run>",
+        "livemode": false,
+        "name": "Fidelity Product <run>",
+        "type": "service"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get product",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "active": [
+          "boolean"
+        ],
+        "attributes": [
+          "array"
+        ],
+        "created": [
+          "number"
+        ],
+        "default_price": [
+          "null"
+        ],
+        "description": [
+          "string"
+        ],
+        "id": [
+          "string"
+        ],
+        "images": [
+          "array"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "marketing_features": [
+          "array"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "name": [
+          "string"
+        ],
+        "object": [
+          "string"
+        ],
+        "package_dimensions": [
+          "null"
+        ],
+        "shippable": [
+          "null"
+        ],
+        "statement_descriptor": [
+          "null"
+        ],
+        "tax_code": [
+          "null"
+        ],
+        "tax_details": [
+          "null"
+        ],
+        "type": [
+          "string"
+        ],
+        "unit_label": [
+          "null"
+        ],
+        "updated": [
+          "number"
+        ],
+        "url": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "product",
+        "description": "Desc <run>",
+        "livemode": false,
+        "name": "Fidelity Product <run>",
+        "type": "service"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "update product",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "active": [
+          "boolean"
+        ],
+        "attributes": [
+          "array"
+        ],
+        "created": [
+          "number"
+        ],
+        "default_price": [
+          "null"
+        ],
+        "description": [
+          "string"
+        ],
+        "id": [
+          "string"
+        ],
+        "images": [
+          "array"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "marketing_features": [
+          "array"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "name": [
+          "string"
+        ],
+        "object": [
+          "string"
+        ],
+        "package_dimensions": [
+          "null"
+        ],
+        "shippable": [
+          "null"
+        ],
+        "statement_descriptor": [
+          "null"
+        ],
+        "tax_code": [
+          "null"
+        ],
+        "tax_details": [
+          "null"
+        ],
+        "type": [
+          "string"
+        ],
+        "unit_label": [
+          "null"
+        ],
+        "updated": [
+          "number"
+        ],
+        "url": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "product",
+        "description": "Desc <run>",
+        "livemode": false,
+        "name": "Fidelity Product <run>",
+        "type": "service"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create one-time price",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "active": [
+          "boolean"
+        ],
+        "billing_scheme": [
+          "string"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "string"
+        ],
+        "custom_unit_amount": [
+          "null"
+        ],
+        "id": [
+          "string"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "lookup_key": [
+          "null"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "nickname": [
+          "null"
+        ],
+        "object": [
+          "string"
+        ],
+        "product": [
+          "string"
+        ],
+        "recurring": [
+          "null"
+        ],
+        "tax_behavior": [
+          "string"
+        ],
+        "tiers_mode": [
+          "null"
+        ],
+        "transform_quantity": [
+          "null"
+        ],
+        "type": [
+          "string"
+        ],
+        "unit_amount": [
+          "number"
+        ],
+        "unit_amount_decimal": [
+          "string"
+        ]
+      },
+      "values": {
+        "object": "price",
+        "currency": "usd",
+        "livemode": false,
+        "type": "one_time",
+        "unit_amount": 1500
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create recurring price",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "active": [
+          "boolean"
+        ],
+        "billing_scheme": [
+          "string"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "string"
+        ],
+        "custom_unit_amount": [
+          "null"
+        ],
+        "id": [
+          "string"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "lookup_key": [
+          "null"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "nickname": [
+          "null"
+        ],
+        "object": [
+          "string"
+        ],
+        "product": [
+          "string"
+        ],
+        "recurring": [
+          "object"
+        ],
+        "recurring.interval": [
+          "string"
+        ],
+        "recurring.interval_count": [
+          "number"
+        ],
+        "recurring.meter": [
+          "null"
+        ],
+        "recurring.trial_period_days": [
+          "null"
+        ],
+        "recurring.usage_type": [
+          "string"
+        ],
+        "tax_behavior": [
+          "string"
+        ],
+        "tiers_mode": [
+          "null"
+        ],
+        "transform_quantity": [
+          "null"
+        ],
+        "type": [
+          "string"
+        ],
+        "unit_amount": [
+          "number"
+        ],
+        "unit_amount_decimal": [
+          "string"
+        ]
+      },
+      "values": {
+        "object": "price",
+        "currency": "usd",
+        "livemode": false,
+        "type": "recurring",
+        "unit_amount": 2900
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get price",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "active": [
+          "boolean"
+        ],
+        "billing_scheme": [
+          "string"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "string"
+        ],
+        "custom_unit_amount": [
+          "null"
+        ],
+        "id": [
+          "string"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "lookup_key": [
+          "null"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "nickname": [
+          "null"
+        ],
+        "object": [
+          "string"
+        ],
+        "product": [
+          "string"
+        ],
+        "recurring": [
+          "null"
+        ],
+        "tax_behavior": [
+          "string"
+        ],
+        "tiers_mode": [
+          "null"
+        ],
+        "transform_quantity": [
+          "null"
+        ],
+        "type": [
+          "string"
+        ],
+        "unit_amount": [
+          "number"
+        ],
+        "unit_amount_decimal": [
+          "string"
+        ]
+      },
+      "values": {
+        "object": "price",
+        "currency": "usd",
+        "livemode": false,
+        "type": "one_time",
+        "unit_amount": 1500
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create PI missing amount",
+      "status": 400,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.code": [
+          "string"
+        ],
+        "error.doc_url": [
+          "string"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.param": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.code": "parameter_missing",
+        "error.param": "amount",
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create PI negative amount",
+      "status": 400,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.code": [
+          "string"
+        ],
+        "error.doc_url": [
+          "string"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.param": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.code": "parameter_invalid_integer",
+        "error.param": "amount",
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get missing PI",
+      "status": 404,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.code": [
+          "string"
+        ],
+        "error.doc_url": [
+          "string"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.param": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.code": "resource_missing",
+        "error.param": "intent",
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create unconfirmed PI",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "allowed_payment_method_types": [
+          "null"
+        ],
+        "amount": [
+          "number"
+        ],
+        "amount_capturable": [
+          "number"
+        ],
+        "amount_details": [
+          "object"
+        ],
+        "amount_details.tip": [
+          "object"
+        ],
+        "amount_received": [
+          "number"
+        ],
+        "application": [
+          "null"
+        ],
+        "application_fee_amount": [
+          "null"
+        ],
+        "automatic_payment_methods": [
+          "null"
+        ],
+        "canceled_at": [
+          "null"
+        ],
+        "cancellation_reason": [
+          "null"
+        ],
+        "capture_method": [
+          "string"
+        ],
+        "client_secret": [
+          "string"
+        ],
+        "confirmation_method": [
+          "string"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "string"
+        ],
+        "customer": [
+          "null"
+        ],
+        "customer_account": [
+          "null"
+        ],
+        "description": [
+          "null"
+        ],
+        "excluded_payment_method_types": [
+          "null"
+        ],
+        "id": [
+          "string"
+        ],
+        "last_payment_error": [
+          "null"
+        ],
+        "latest_charge": [
+          "null"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "managed_payments": [
+          "object"
+        ],
+        "managed_payments.enabled": [
+          "boolean"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "next_action": [
+          "null"
+        ],
+        "object": [
+          "string"
+        ],
+        "on_behalf_of": [
+          "null"
+        ],
+        "payment_method": [
+          "null"
+        ],
+        "payment_method_configuration_details": [
+          "null"
+        ],
+        "payment_method_options": [
+          "object"
+        ],
+        "payment_method_options.card": [
+          "object"
+        ],
+        "payment_method_options.card.installments": [
+          "null"
+        ],
+        "payment_method_options.card.mandate_options": [
+          "null"
+        ],
+        "payment_method_options.card.network": [
+          "null"
+        ],
+        "payment_method_options.card.request_three_d_secure": [
+          "string"
+        ],
+        "payment_method_types": [
+          "array"
+        ],
+        "payment_record": [
+          "null"
+        ],
+        "processing": [
+          "null"
+        ],
+        "receipt_email": [
+          "null"
+        ],
+        "review": [
+          "null"
+        ],
+        "setup_future_usage": [
+          "null"
+        ],
+        "shared_payment_granted_token": [
+          "null"
+        ],
+        "shipping": [
+          "null"
+        ],
+        "source": [
+          "null"
+        ],
+        "statement_descriptor": [
+          "null"
+        ],
+        "statement_descriptor_suffix": [
+          "null"
+        ],
+        "status": [
+          "string"
+        ],
+        "transfer_data": [
+          "null"
+        ],
+        "transfer_group": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "payment_intent",
+        "amount": 2500,
+        "amount_received": 0,
+        "currency": "usd",
+        "description": null,
+        "livemode": false,
+        "status": "requires_payment_method"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "update PI description",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "allowed_payment_method_types": [
+          "null"
+        ],
+        "amount": [
+          "number"
+        ],
+        "amount_capturable": [
+          "number"
+        ],
+        "amount_details": [
+          "object"
+        ],
+        "amount_details.tip": [
+          "object"
+        ],
+        "amount_received": [
+          "number"
+        ],
+        "application": [
+          "null"
+        ],
+        "application_fee_amount": [
+          "null"
+        ],
+        "automatic_payment_methods": [
+          "null"
+        ],
+        "canceled_at": [
+          "null"
+        ],
+        "cancellation_reason": [
+          "null"
+        ],
+        "capture_method": [
+          "string"
+        ],
+        "client_secret": [
+          "string"
+        ],
+        "confirmation_method": [
+          "string"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "string"
+        ],
+        "customer": [
+          "null"
+        ],
+        "customer_account": [
+          "null"
+        ],
+        "description": [
+          "string"
+        ],
+        "excluded_payment_method_types": [
+          "null"
+        ],
+        "id": [
+          "string"
+        ],
+        "last_payment_error": [
+          "null"
+        ],
+        "latest_charge": [
+          "null"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "managed_payments": [
+          "object"
+        ],
+        "managed_payments.enabled": [
+          "boolean"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "next_action": [
+          "null"
+        ],
+        "object": [
+          "string"
+        ],
+        "on_behalf_of": [
+          "null"
+        ],
+        "payment_method": [
+          "null"
+        ],
+        "payment_method_configuration_details": [
+          "null"
+        ],
+        "payment_method_options": [
+          "object"
+        ],
+        "payment_method_options.card": [
+          "object"
+        ],
+        "payment_method_options.card.installments": [
+          "null"
+        ],
+        "payment_method_options.card.mandate_options": [
+          "null"
+        ],
+        "payment_method_options.card.network": [
+          "null"
+        ],
+        "payment_method_options.card.request_three_d_secure": [
+          "string"
+        ],
+        "payment_method_types": [
+          "array"
+        ],
+        "payment_record": [
+          "null"
+        ],
+        "processing": [
+          "null"
+        ],
+        "receipt_email": [
+          "null"
+        ],
+        "review": [
+          "null"
+        ],
+        "setup_future_usage": [
+          "null"
+        ],
+        "shared_payment_granted_token": [
+          "null"
+        ],
+        "shipping": [
+          "null"
+        ],
+        "source": [
+          "null"
+        ],
+        "statement_descriptor": [
+          "null"
+        ],
+        "statement_descriptor_suffix": [
+          "null"
+        ],
+        "status": [
+          "string"
+        ],
+        "transfer_data": [
+          "null"
+        ],
+        "transfer_group": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "payment_intent",
+        "amount": 2500,
+        "amount_received": 0,
+        "currency": "usd",
+        "description": "PI <run>",
+        "livemode": false,
+        "status": "requires_payment_method"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "confirm PI declined generic",
+      "status": 402,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.advice_code": [
+          "string"
+        ],
+        "error.charge": [
+          "string"
+        ],
+        "error.code": [
+          "string"
+        ],
+        "error.decline_code": [
+          "string"
+        ],
+        "error.doc_url": [
+          "string"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.network_decline_code": [
+          "string"
+        ],
+        "error.payment_intent": [
+          "object"
+        ],
+        "error.payment_intent.allowed_payment_method_types": [
+          "null"
+        ],
+        "error.payment_intent.amount": [
+          "number"
+        ],
+        "error.payment_intent.amount_capturable": [
+          "number"
+        ],
+        "error.payment_intent.amount_details": [
+          "object"
+        ],
+        "error.payment_intent.amount_received": [
+          "number"
+        ],
+        "error.payment_intent.application": [
+          "null"
+        ],
+        "error.payment_intent.application_fee_amount": [
+          "null"
+        ],
+        "error.payment_intent.automatic_payment_methods": [
+          "null"
+        ],
+        "error.payment_intent.canceled_at": [
+          "null"
+        ],
+        "error.payment_intent.cancellation_reason": [
+          "null"
+        ],
+        "error.payment_intent.capture_method": [
+          "string"
+        ],
+        "error.payment_intent.client_secret": [
+          "string"
+        ],
+        "error.payment_intent.confirmation_method": [
+          "string"
+        ],
+        "error.payment_intent.created": [
+          "number"
+        ],
+        "error.payment_intent.currency": [
+          "string"
+        ],
+        "error.payment_intent.customer": [
+          "null"
+        ],
+        "error.payment_intent.customer_account": [
+          "null"
+        ],
+        "error.payment_intent.description": [
+          "string"
+        ],
+        "error.payment_intent.excluded_payment_method_types": [
+          "null"
+        ],
+        "error.payment_intent.id": [
+          "string"
+        ],
+        "error.payment_intent.last_payment_error": [
+          "object"
+        ],
+        "error.payment_intent.latest_charge": [
+          "string"
+        ],
+        "error.payment_intent.livemode": [
+          "boolean"
+        ],
+        "error.payment_intent.managed_payments": [
+          "object"
+        ],
+        "error.payment_intent.metadata": [
+          "object"
+        ],
+        "error.payment_intent.next_action": [
+          "null"
+        ],
+        "error.payment_intent.object": [
+          "string"
+        ],
+        "error.payment_intent.on_behalf_of": [
+          "null"
+        ],
+        "error.payment_intent.payment_method": [
+          "null"
+        ],
+        "error.payment_intent.payment_method_configuration_details": [
+          "null"
+        ],
+        "error.payment_intent.payment_method_options": [
+          "object"
+        ],
+        "error.payment_intent.payment_method_types": [
+          "array"
+        ],
+        "error.payment_intent.payment_record": [
+          "null"
+        ],
+        "error.payment_intent.processing": [
+          "null"
+        ],
+        "error.payment_intent.receipt_email": [
+          "null"
+        ],
+        "error.payment_intent.review": [
+          "null"
+        ],
+        "error.payment_intent.setup_future_usage": [
+          "null"
+        ],
+        "error.payment_intent.shared_payment_granted_token": [
+          "null"
+        ],
+        "error.payment_intent.shipping": [
+          "null"
+        ],
+        "error.payment_intent.source": [
+          "null"
+        ],
+        "error.payment_intent.statement_descriptor": [
+          "null"
+        ],
+        "error.payment_intent.statement_descriptor_suffix": [
+          "null"
+        ],
+        "error.payment_intent.status": [
+          "string"
+        ],
+        "error.payment_intent.transfer_data": [
+          "null"
+        ],
+        "error.payment_intent.transfer_group": [
+          "null"
+        ],
+        "error.payment_method": [
+          "object"
+        ],
+        "error.payment_method.allow_redisplay": [
+          "string"
+        ],
+        "error.payment_method.billing_details": [
+          "object"
+        ],
+        "error.payment_method.card": [
+          "object"
+        ],
+        "error.payment_method.created": [
+          "number"
+        ],
+        "error.payment_method.customer": [
+          "null"
+        ],
+        "error.payment_method.customer_account": [
+          "null"
+        ],
+        "error.payment_method.id": [
+          "string"
+        ],
+        "error.payment_method.livemode": [
+          "boolean"
+        ],
+        "error.payment_method.metadata": [
+          "object"
+        ],
+        "error.payment_method.object": [
+          "string"
+        ],
+        "error.payment_method.shared_payment_granted_token": [
+          "null"
+        ],
+        "error.payment_method.type": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.code": "card_declined",
+        "error.decline_code": "generic_decline",
+        "error.payment_method.type": "card",
+        "error.type": "card_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "confirm PI insufficient funds",
+      "status": 402,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.advice_code": [
+          "string"
+        ],
+        "error.charge": [
+          "string"
+        ],
+        "error.code": [
+          "string"
+        ],
+        "error.decline_code": [
+          "string"
+        ],
+        "error.doc_url": [
+          "string"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.network_advice_code": [
+          "string"
+        ],
+        "error.network_decline_code": [
+          "string"
+        ],
+        "error.payment_intent": [
+          "object"
+        ],
+        "error.payment_intent.allowed_payment_method_types": [
+          "null"
+        ],
+        "error.payment_intent.amount": [
+          "number"
+        ],
+        "error.payment_intent.amount_capturable": [
+          "number"
+        ],
+        "error.payment_intent.amount_details": [
+          "object"
+        ],
+        "error.payment_intent.amount_received": [
+          "number"
+        ],
+        "error.payment_intent.application": [
+          "null"
+        ],
+        "error.payment_intent.application_fee_amount": [
+          "null"
+        ],
+        "error.payment_intent.automatic_payment_methods": [
+          "null"
+        ],
+        "error.payment_intent.canceled_at": [
+          "null"
+        ],
+        "error.payment_intent.cancellation_reason": [
+          "null"
+        ],
+        "error.payment_intent.capture_method": [
+          "string"
+        ],
+        "error.payment_intent.client_secret": [
+          "string"
+        ],
+        "error.payment_intent.confirmation_method": [
+          "string"
+        ],
+        "error.payment_intent.created": [
+          "number"
+        ],
+        "error.payment_intent.currency": [
+          "string"
+        ],
+        "error.payment_intent.customer": [
+          "null"
+        ],
+        "error.payment_intent.customer_account": [
+          "null"
+        ],
+        "error.payment_intent.description": [
+          "string"
+        ],
+        "error.payment_intent.excluded_payment_method_types": [
+          "null"
+        ],
+        "error.payment_intent.id": [
+          "string"
+        ],
+        "error.payment_intent.last_payment_error": [
+          "object"
+        ],
+        "error.payment_intent.latest_charge": [
+          "string"
+        ],
+        "error.payment_intent.livemode": [
+          "boolean"
+        ],
+        "error.payment_intent.managed_payments": [
+          "object"
+        ],
+        "error.payment_intent.metadata": [
+          "object"
+        ],
+        "error.payment_intent.next_action": [
+          "null"
+        ],
+        "error.payment_intent.object": [
+          "string"
+        ],
+        "error.payment_intent.on_behalf_of": [
+          "null"
+        ],
+        "error.payment_intent.payment_method": [
+          "null"
+        ],
+        "error.payment_intent.payment_method_configuration_details": [
+          "null"
+        ],
+        "error.payment_intent.payment_method_options": [
+          "object"
+        ],
+        "error.payment_intent.payment_method_types": [
+          "array"
+        ],
+        "error.payment_intent.payment_record": [
+          "null"
+        ],
+        "error.payment_intent.processing": [
+          "null"
+        ],
+        "error.payment_intent.receipt_email": [
+          "null"
+        ],
+        "error.payment_intent.review": [
+          "null"
+        ],
+        "error.payment_intent.setup_future_usage": [
+          "null"
+        ],
+        "error.payment_intent.shared_payment_granted_token": [
+          "null"
+        ],
+        "error.payment_intent.shipping": [
+          "null"
+        ],
+        "error.payment_intent.source": [
+          "null"
+        ],
+        "error.payment_intent.statement_descriptor": [
+          "null"
+        ],
+        "error.payment_intent.statement_descriptor_suffix": [
+          "null"
+        ],
+        "error.payment_intent.status": [
+          "string"
+        ],
+        "error.payment_intent.transfer_data": [
+          "null"
+        ],
+        "error.payment_intent.transfer_group": [
+          "null"
+        ],
+        "error.payment_method": [
+          "object"
+        ],
+        "error.payment_method.allow_redisplay": [
+          "string"
+        ],
+        "error.payment_method.billing_details": [
+          "object"
+        ],
+        "error.payment_method.card": [
+          "object"
+        ],
+        "error.payment_method.created": [
+          "number"
+        ],
+        "error.payment_method.customer": [
+          "null"
+        ],
+        "error.payment_method.customer_account": [
+          "null"
+        ],
+        "error.payment_method.id": [
+          "string"
+        ],
+        "error.payment_method.livemode": [
+          "boolean"
+        ],
+        "error.payment_method.metadata": [
+          "object"
+        ],
+        "error.payment_method.object": [
+          "string"
+        ],
+        "error.payment_method.shared_payment_granted_token": [
+          "null"
+        ],
+        "error.payment_method.type": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.code": "card_declined",
+        "error.decline_code": "insufficient_funds",
+        "error.payment_method.type": "card",
+        "error.type": "card_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "cancel PI",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "allowed_payment_method_types": [
+          "null"
+        ],
+        "amount": [
+          "number"
+        ],
+        "amount_capturable": [
+          "number"
+        ],
+        "amount_details": [
+          "object"
+        ],
+        "amount_details.tip": [
+          "object"
+        ],
+        "amount_received": [
+          "number"
+        ],
+        "application": [
+          "null"
+        ],
+        "application_fee_amount": [
+          "null"
+        ],
+        "automatic_payment_methods": [
+          "null"
+        ],
+        "canceled_at": [
+          "number"
+        ],
+        "cancellation_reason": [
+          "string"
+        ],
+        "capture_method": [
+          "string"
+        ],
+        "client_secret": [
+          "string"
+        ],
+        "confirmation_method": [
+          "string"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "string"
+        ],
+        "customer": [
+          "null"
+        ],
+        "customer_account": [
+          "null"
+        ],
+        "description": [
+          "string"
+        ],
+        "excluded_payment_method_types": [
+          "null"
+        ],
+        "id": [
+          "string"
+        ],
+        "last_payment_error": [
+          "null"
+        ],
+        "latest_charge": [
+          "string"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "managed_payments": [
+          "object"
+        ],
+        "managed_payments.enabled": [
+          "boolean"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "next_action": [
+          "null"
+        ],
+        "object": [
+          "string"
+        ],
+        "on_behalf_of": [
+          "null"
+        ],
+        "payment_method": [
+          "null"
+        ],
+        "payment_method_configuration_details": [
+          "null"
+        ],
+        "payment_method_options": [
+          "object"
+        ],
+        "payment_method_options.card": [
+          "object"
+        ],
+        "payment_method_options.card.installments": [
+          "null"
+        ],
+        "payment_method_options.card.mandate_options": [
+          "null"
+        ],
+        "payment_method_options.card.network": [
+          "null"
+        ],
+        "payment_method_options.card.request_three_d_secure": [
+          "string"
+        ],
+        "payment_method_types": [
+          "array"
+        ],
+        "payment_record": [
+          "null"
+        ],
+        "processing": [
+          "null"
+        ],
+        "receipt_email": [
+          "null"
+        ],
+        "review": [
+          "null"
+        ],
+        "setup_future_usage": [
+          "null"
+        ],
+        "shared_payment_granted_token": [
+          "null"
+        ],
+        "shipping": [
+          "null"
+        ],
+        "source": [
+          "null"
+        ],
+        "statement_descriptor": [
+          "null"
+        ],
+        "statement_descriptor_suffix": [
+          "null"
+        ],
+        "status": [
+          "string"
+        ],
+        "transfer_data": [
+          "null"
+        ],
+        "transfer_group": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "payment_intent",
+        "amount": 2500,
+        "amount_received": 0,
+        "currency": "usd",
+        "description": "PI <run>",
+        "livemode": false,
+        "status": "canceled"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "cancel already canceled PI",
+      "status": 400,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.code": [
+          "string"
+        ],
+        "error.doc_url": [
+          "string"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.payment_intent": [
+          "object"
+        ],
+        "error.payment_intent.allowed_payment_method_types": [
+          "null"
+        ],
+        "error.payment_intent.amount": [
+          "number"
+        ],
+        "error.payment_intent.amount_capturable": [
+          "number"
+        ],
+        "error.payment_intent.amount_details": [
+          "object"
+        ],
+        "error.payment_intent.amount_received": [
+          "number"
+        ],
+        "error.payment_intent.application": [
+          "null"
+        ],
+        "error.payment_intent.application_fee_amount": [
+          "null"
+        ],
+        "error.payment_intent.automatic_payment_methods": [
+          "null"
+        ],
+        "error.payment_intent.canceled_at": [
+          "number"
+        ],
+        "error.payment_intent.cancellation_reason": [
+          "string"
+        ],
+        "error.payment_intent.capture_method": [
+          "string"
+        ],
+        "error.payment_intent.client_secret": [
+          "string"
+        ],
+        "error.payment_intent.confirmation_method": [
+          "string"
+        ],
+        "error.payment_intent.created": [
+          "number"
+        ],
+        "error.payment_intent.currency": [
+          "string"
+        ],
+        "error.payment_intent.customer": [
+          "null"
+        ],
+        "error.payment_intent.customer_account": [
+          "null"
+        ],
+        "error.payment_intent.description": [
+          "string"
+        ],
+        "error.payment_intent.excluded_payment_method_types": [
+          "null"
+        ],
+        "error.payment_intent.id": [
+          "string"
+        ],
+        "error.payment_intent.last_payment_error": [
+          "null"
+        ],
+        "error.payment_intent.latest_charge": [
+          "string"
+        ],
+        "error.payment_intent.livemode": [
+          "boolean"
+        ],
+        "error.payment_intent.managed_payments": [
+          "object"
+        ],
+        "error.payment_intent.metadata": [
+          "object"
+        ],
+        "error.payment_intent.next_action": [
+          "null"
+        ],
+        "error.payment_intent.object": [
+          "string"
+        ],
+        "error.payment_intent.on_behalf_of": [
+          "null"
+        ],
+        "error.payment_intent.payment_method": [
+          "null"
+        ],
+        "error.payment_intent.payment_method_configuration_details": [
+          "null"
+        ],
+        "error.payment_intent.payment_method_options": [
+          "object"
+        ],
+        "error.payment_intent.payment_method_types": [
+          "array"
+        ],
+        "error.payment_intent.payment_record": [
+          "null"
+        ],
+        "error.payment_intent.processing": [
+          "null"
+        ],
+        "error.payment_intent.receipt_email": [
+          "null"
+        ],
+        "error.payment_intent.review": [
+          "null"
+        ],
+        "error.payment_intent.setup_future_usage": [
+          "null"
+        ],
+        "error.payment_intent.shared_payment_granted_token": [
+          "null"
+        ],
+        "error.payment_intent.shipping": [
+          "null"
+        ],
+        "error.payment_intent.source": [
+          "null"
+        ],
+        "error.payment_intent.statement_descriptor": [
+          "null"
+        ],
+        "error.payment_intent.statement_descriptor_suffix": [
+          "null"
+        ],
+        "error.payment_intent.status": [
+          "string"
+        ],
+        "error.payment_intent.transfer_data": [
+          "null"
+        ],
+        "error.payment_intent.transfer_group": [
+          "null"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.code": "payment_intent_unexpected_state",
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create and confirm PI visa",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "allowed_payment_method_types": [
+          "null"
+        ],
+        "amount": [
+          "number"
+        ],
+        "amount_capturable": [
+          "number"
+        ],
+        "amount_details": [
+          "object"
+        ],
+        "amount_details.tip": [
+          "object"
+        ],
+        "amount_received": [
+          "number"
+        ],
+        "application": [
+          "null"
+        ],
+        "application_fee_amount": [
+          "null"
+        ],
+        "automatic_payment_methods": [
+          "null"
+        ],
+        "canceled_at": [
+          "null"
+        ],
+        "cancellation_reason": [
+          "null"
+        ],
+        "capture_method": [
+          "string"
+        ],
+        "client_secret": [
+          "string"
+        ],
+        "confirmation_method": [
+          "string"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "string"
+        ],
+        "customer": [
+          "null"
+        ],
+        "customer_account": [
+          "null"
+        ],
+        "description": [
+          "string"
+        ],
+        "excluded_payment_method_types": [
+          "null"
+        ],
+        "id": [
+          "string"
+        ],
+        "last_payment_error": [
+          "null"
+        ],
+        "latest_charge": [
+          "string"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "managed_payments": [
+          "object"
+        ],
+        "managed_payments.enabled": [
+          "boolean"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "next_action": [
+          "null"
+        ],
+        "object": [
+          "string"
+        ],
+        "on_behalf_of": [
+          "null"
+        ],
+        "payment_method": [
+          "string"
+        ],
+        "payment_method_configuration_details": [
+          "null"
+        ],
+        "payment_method_options": [
+          "object"
+        ],
+        "payment_method_options.card": [
+          "object"
+        ],
+        "payment_method_options.card.installments": [
+          "null"
+        ],
+        "payment_method_options.card.mandate_options": [
+          "null"
+        ],
+        "payment_method_options.card.network": [
+          "null"
+        ],
+        "payment_method_options.card.request_three_d_secure": [
+          "string"
+        ],
+        "payment_method_types": [
+          "array"
+        ],
+        "payment_record": [
+          "null"
+        ],
+        "processing": [
+          "null"
+        ],
+        "receipt_email": [
+          "null"
+        ],
+        "review": [
+          "null"
+        ],
+        "setup_future_usage": [
+          "null"
+        ],
+        "shared_payment_granted_token": [
+          "null"
+        ],
+        "shipping": [
+          "null"
+        ],
+        "source": [
+          "null"
+        ],
+        "statement_descriptor": [
+          "null"
+        ],
+        "statement_descriptor_suffix": [
+          "null"
+        ],
+        "status": [
+          "string"
+        ],
+        "transfer_data": [
+          "null"
+        ],
+        "transfer_group": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "payment_intent",
+        "amount": 5000,
+        "amount_received": 5000,
+        "currency": "usd",
+        "description": "Refundable <run>",
+        "livemode": false,
+        "status": "succeeded"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get missing charge",
+      "status": 404,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.code": [
+          "string"
+        ],
+        "error.doc_url": [
+          "string"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.param": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.code": "resource_missing",
+        "error.param": "id",
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get charge",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "amount": [
+          "number"
+        ],
+        "amount_captured": [
+          "number"
+        ],
+        "amount_refunded": [
+          "number"
+        ],
+        "application": [
+          "null"
+        ],
+        "application_fee": [
+          "null"
+        ],
+        "application_fee_amount": [
+          "null"
+        ],
+        "balance_transaction": [
+          "null"
+        ],
+        "billing_details": [
+          "object"
+        ],
+        "billing_details.address": [
+          "object"
+        ],
+        "billing_details.address.city": [
+          "null"
+        ],
+        "billing_details.address.country": [
+          "null"
+        ],
+        "billing_details.address.line1": [
+          "null"
+        ],
+        "billing_details.address.line2": [
+          "null"
+        ],
+        "billing_details.address.postal_code": [
+          "null"
+        ],
+        "billing_details.address.state": [
+          "null"
+        ],
+        "billing_details.email": [
+          "null"
+        ],
+        "billing_details.name": [
+          "null"
+        ],
+        "billing_details.phone": [
+          "null"
+        ],
+        "billing_details.tax_id": [
+          "null"
+        ],
+        "calculated_statement_descriptor": [
+          "string"
+        ],
+        "captured": [
+          "boolean"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "string"
+        ],
+        "customer": [
+          "null"
+        ],
+        "description": [
+          "string"
+        ],
+        "destination": [
+          "null"
+        ],
+        "dispute": [
+          "null"
+        ],
+        "disputed": [
+          "boolean"
+        ],
+        "failure_balance_transaction": [
+          "null"
+        ],
+        "failure_code": [
+          "null"
+        ],
+        "failure_message": [
+          "null"
+        ],
+        "fraud_details": [
+          "object"
+        ],
+        "id": [
+          "string"
+        ],
+        "livemode": [
+          "boolean"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "object": [
+          "string"
+        ],
+        "on_behalf_of": [
+          "null"
+        ],
+        "order": [
+          "null"
+        ],
+        "outcome": [
+          "object"
+        ],
+        "outcome.advice_code": [
+          "null"
+        ],
+        "outcome.network_advice_code": [
+          "null"
+        ],
+        "outcome.network_decline_code": [
+          "null"
+        ],
+        "outcome.network_status": [
+          "string"
+        ],
+        "outcome.reason": [
+          "null"
+        ],
+        "outcome.risk_level": [
+          "string"
+        ],
+        "outcome.risk_score": [
+          "number"
+        ],
+        "outcome.seller_message": [
+          "string"
+        ],
+        "outcome.type": [
+          "string"
+        ],
+        "paid": [
+          "boolean"
+        ],
+        "payment_intent": [
+          "string"
+        ],
+        "payment_method": [
+          "string"
+        ],
+        "payment_method_details": [
+          "object"
+        ],
+        "payment_method_details.card": [
+          "object"
+        ],
+        "payment_method_details.card.amount_authorized": [
+          "number"
+        ],
+        "payment_method_details.card.authorization_code": [
+          "string"
+        ],
+        "payment_method_details.card.brand": [
+          "string"
+        ],
+        "payment_method_details.card.checks": [
+          "object"
+        ],
+        "payment_method_details.card.country": [
+          "string"
+        ],
+        "payment_method_details.card.electronic_commerce_indicator": [
+          "string"
+        ],
+        "payment_method_details.card.exp_month": [
+          "number"
+        ],
+        "payment_method_details.card.exp_year": [
+          "number"
+        ],
+        "payment_method_details.card.extended_authorization": [
+          "object"
+        ],
+        "payment_method_details.card.fingerprint": [
+          "string"
+        ],
+        "payment_method_details.card.funding": [
+          "string"
+        ],
+        "payment_method_details.card.incremental_authorization": [
+          "object"
+        ],
+        "payment_method_details.card.installments": [
+          "null"
+        ],
+        "payment_method_details.card.last4": [
+          "string"
+        ],
+        "payment_method_details.card.mandate": [
+          "null"
+        ],
+        "payment_method_details.card.multicapture": [
+          "object"
+        ],
+        "payment_method_details.card.network": [
+          "string"
+        ],
+        "payment_method_details.card.network_token": [
+          "object"
+        ],
+        "payment_method_details.card.network_transaction_id": [
+          "string"
+        ],
+        "payment_method_details.card.overcapture": [
+          "object"
+        ],
+        "payment_method_details.card.regulated_status": [
+          "string"
+        ],
+        "payment_method_details.card.three_d_secure": [
+          "null"
+        ],
+        "payment_method_details.card.transaction_link_id": [
+          "null"
+        ],
+        "payment_method_details.card.wallet": [
+          "null"
+        ],
+        "payment_method_details.type": [
+          "string"
+        ],
+        "radar_options": [
+          "object"
+        ],
+        "receipt_email": [
+          "null"
+        ],
+        "receipt_number": [
+          "null"
+        ],
+        "receipt_url": [
+          "string"
+        ],
+        "refunded": [
+          "boolean"
+        ],
+        "review": [
+          "null"
+        ],
+        "shipping": [
+          "null"
+        ],
+        "source": [
+          "null"
+        ],
+        "source_transfer": [
+          "null"
+        ],
+        "statement_descriptor": [
+          "null"
+        ],
+        "statement_descriptor_suffix": [
+          "null"
+        ],
+        "status": [
+          "string"
+        ],
+        "transfer_data": [
+          "null"
+        ],
+        "transfer_group": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "charge",
+        "amount": 5000,
+        "amount_refunded": 0,
+        "billing_details.email": null,
+        "billing_details.name": null,
+        "captured": true,
+        "currency": "usd",
+        "description": "Refundable <run>",
+        "livemode": false,
+        "outcome.reason": null,
+        "outcome.type": "authorized",
+        "paid": true,
+        "payment_method_details.type": "card",
+        "refunded": false,
+        "status": "succeeded"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create partial refund",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "amount": [
+          "number"
+        ],
+        "application": [
+          "null"
+        ],
+        "balance_transaction": [
+          "string"
+        ],
+        "charge": [
+          "string"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "string"
+        ],
+        "customer": [
+          "null"
+        ],
+        "customer_account": [
+          "null"
+        ],
+        "destination_details": [
+          "object"
+        ],
+        "destination_details.card": [
+          "object"
+        ],
+        "destination_details.card.reference_status": [
+          "string"
+        ],
+        "destination_details.card.reference_type": [
+          "string"
+        ],
+        "destination_details.card.type": [
+          "string"
+        ],
+        "destination_details.type": [
+          "string"
+        ],
+        "id": [
+          "string"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "object": [
+          "string"
+        ],
+        "payment_intent": [
+          "string"
+        ],
+        "payment_method": [
+          "string"
+        ],
+        "reason": [
+          "string"
+        ],
+        "receipt_number": [
+          "null"
+        ],
+        "source_transfer_reversal": [
+          "null"
+        ],
+        "status": [
+          "string"
+        ],
+        "transfer_reversal": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "refund",
+        "amount": 2000,
+        "currency": "usd",
+        "destination_details.card.type": "refund",
+        "destination_details.type": "card",
+        "reason": "requested_by_customer",
+        "status": "succeeded"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "replay idempotent refund",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": true
+      },
+      "shape": {
+        "amount": [
+          "number"
+        ],
+        "application": [
+          "null"
+        ],
+        "balance_transaction": [
+          "string"
+        ],
+        "charge": [
+          "string"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "string"
+        ],
+        "customer": [
+          "null"
+        ],
+        "customer_account": [
+          "null"
+        ],
+        "destination_details": [
+          "object"
+        ],
+        "destination_details.card": [
+          "object"
+        ],
+        "destination_details.card.reference_status": [
+          "string"
+        ],
+        "destination_details.card.reference_type": [
+          "string"
+        ],
+        "destination_details.card.type": [
+          "string"
+        ],
+        "destination_details.type": [
+          "string"
+        ],
+        "id": [
+          "string"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "object": [
+          "string"
+        ],
+        "payment_intent": [
+          "string"
+        ],
+        "payment_method": [
+          "string"
+        ],
+        "reason": [
+          "string"
+        ],
+        "receipt_number": [
+          "null"
+        ],
+        "source_transfer_reversal": [
+          "null"
+        ],
+        "status": [
+          "string"
+        ],
+        "transfer_reversal": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "refund",
+        "amount": 2000,
+        "currency": "usd",
+        "destination_details.card.type": "refund",
+        "destination_details.type": "card",
+        "reason": "requested_by_customer",
+        "status": "succeeded"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "idempotency key mismatch",
+      "status": 400,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.type": "idempotency_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "over-refund rejection",
+      "status": 400,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.param": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.param": "amount",
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get refund",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "amount": [
+          "number"
+        ],
+        "application": [
+          "null"
+        ],
+        "balance_transaction": [
+          "string"
+        ],
+        "charge": [
+          "string"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "string"
+        ],
+        "customer": [
+          "null"
+        ],
+        "customer_account": [
+          "null"
+        ],
+        "destination_details": [
+          "object"
+        ],
+        "destination_details.card": [
+          "object"
+        ],
+        "destination_details.card.reference": [
+          "string"
+        ],
+        "destination_details.card.reference_status": [
+          "string"
+        ],
+        "destination_details.card.reference_type": [
+          "string"
+        ],
+        "destination_details.card.type": [
+          "string"
+        ],
+        "destination_details.type": [
+          "string"
+        ],
+        "id": [
+          "string"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "object": [
+          "string"
+        ],
+        "payment_intent": [
+          "string"
+        ],
+        "payment_method": [
+          "string"
+        ],
+        "reason": [
+          "string"
+        ],
+        "receipt_number": [
+          "null"
+        ],
+        "source_transfer_reversal": [
+          "null"
+        ],
+        "status": [
+          "string"
+        ],
+        "transfer_reversal": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "refund",
+        "amount": 2000,
+        "currency": "usd",
+        "destination_details.card.type": "refund",
+        "destination_details.type": "card",
+        "reason": "requested_by_customer",
+        "status": "succeeded"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "refund remaining balance",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "amount": [
+          "number"
+        ],
+        "application": [
+          "null"
+        ],
+        "balance_transaction": [
+          "string"
+        ],
+        "charge": [
+          "string"
+        ],
+        "created": [
+          "number"
+        ],
+        "currency": [
+          "string"
+        ],
+        "customer": [
+          "null"
+        ],
+        "customer_account": [
+          "null"
+        ],
+        "destination_details": [
+          "object"
+        ],
+        "destination_details.card": [
+          "object"
+        ],
+        "destination_details.card.reference_status": [
+          "string"
+        ],
+        "destination_details.card.reference_type": [
+          "string"
+        ],
+        "destination_details.card.type": [
+          "string"
+        ],
+        "destination_details.type": [
+          "string"
+        ],
+        "id": [
+          "string"
+        ],
+        "metadata": [
+          "object"
+        ],
+        "object": [
+          "string"
+        ],
+        "payment_intent": [
+          "string"
+        ],
+        "payment_method": [
+          "string"
+        ],
+        "reason": [
+          "null"
+        ],
+        "receipt_number": [
+          "null"
+        ],
+        "source_transfer_reversal": [
+          "null"
+        ],
+        "status": [
+          "string"
+        ],
+        "transfer_reversal": [
+          "null"
+        ]
+      },
+      "values": {
+        "object": "refund",
+        "amount": 3000,
+        "currency": "usd",
+        "destination_details.card.type": "refund",
+        "destination_details.type": "card",
+        "reason": null,
+        "status": "succeeded"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "refund already refunded charge",
+      "status": 400,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.code": [
+          "string"
+        ],
+        "error.doc_url": [
+          "string"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.code": "charge_already_refunded",
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "create checkout session",
+      "status": 400,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.param": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.param": "line_items[0][price]",
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get missing subscription",
+      "status": 404,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.code": [
+          "string"
+        ],
+        "error.doc_url": [
+          "string"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.param": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.code": "resource_missing",
+        "error.param": "id",
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "list events limit=1",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "data": [
+          "array"
+        ],
+        "data[].api_version": [
+          "string"
+        ],
+        "data[].created": [
+          "number"
+        ],
+        "data[].data": [
+          "object"
+        ],
+        "data[].data.object": [
+          "object"
+        ],
+        "data[].data.previous_attributes": [
+          "object"
+        ],
+        "data[].id": [
+          "string"
+        ],
+        "data[].livemode": [
+          "boolean"
+        ],
+        "data[].object": [
+          "string"
+        ],
+        "data[].pending_webhooks": [
+          "number"
+        ],
+        "data[].request": [
+          "object"
+        ],
+        "data[].request.id": [
+          "null"
+        ],
+        "data[].request.idempotency_key": [
+          "null"
+        ],
+        "data[].type": [
+          "string"
+        ],
+        "has_more": [
+          "boolean"
+        ],
+        "object": [
+          "string"
+        ],
+        "url": [
+          "string"
+        ]
+      },
+      "values": {
+        "object": "list",
+        "data[].object": [
+          "event"
+        ],
+        "url": "/v1/events"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get missing event",
+      "status": 404,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.code": [
+          "string"
+        ],
+        "error.doc_url": [
+          "string"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.param": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.code": "resource_missing",
+        "error.param": "id",
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "get missing payment_method",
+      "status": 404,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "error": [
+          "object"
+        ],
+        "error.code": [
+          "string"
+        ],
+        "error.doc_url": [
+          "string"
+        ],
+        "error.message": [
+          "string"
+        ],
+        "error.param": [
+          "string"
+        ],
+        "error.request_log_url": [
+          "string"
+        ],
+        "error.type": [
+          "string"
+        ]
+      },
+      "values": {
+        "error.code": "resource_missing",
+        "error.param": "payment_method",
+        "error.type": "invalid_request_error"
+      },
+      "compare_values": true
+    },
+    {
+      "name": "delete customer",
+      "status": 200,
+      "headers": {
+        "content_type": "application/json",
+        "has_request_id": true,
+        "idempotent_replayed": false
+      },
+      "shape": {
+        "deleted": [
+          "boolean"
+        ],
+        "id": [
+          "string"
+        ],
+        "object": [
+          "string"
+        ]
+      },
+      "values": {
+        "object": "customer",
+        "deleted": true
+      },
+      "compare_values": true
+    }
+  ]
+}

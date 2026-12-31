@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -56,8 +57,14 @@ from veritwin.core.webhooks import (
 
 
 def _twin_has_existing_rows(conn: sqlite3.Connection, twin: BaseTwin) -> bool:
-    """Return True if any table owned by ``twin`` already contains at least one row."""
+    """Return True if any existing table owned by ``twin`` already contains at least one row."""
     for table in twin.meta.tables:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+            (table,),
+        ).fetchone()
+        if exists is None:
+            continue
         quoted = '"' + table.replace('"', '""') + '"'
         row = conn.execute(f"SELECT 1 FROM {quoted} LIMIT 1").fetchone()
         if row is not None:
@@ -263,9 +270,16 @@ class VeriTwinRuntime:
         """Map mounted URL prefixes (e.g. '/stripe') to twin names."""
         return {twin.meta.mount_prefix: name for name, twin in self.active_twins.items()}
 
+    def ensure_twin_schemas(self) -> None:
+        """Re-apply idempotent DDL for all active twins after restoring an older snapshot."""
+        for twin in self.active_twins.values():
+            twin.initialize(self.store.connection, None)
+
     def reset(self) -> float:
         """Restore the live database to the initial baseline snapshot."""
-        return self.store.restore(self.baseline_snapshot_id)
+        latency_ms = self.store.restore(self.baseline_snapshot_id)
+        self.ensure_twin_schemas()
+        return latency_ms
 
     def close(self) -> None:
         """Close underlying SQLite resources."""
@@ -334,6 +348,56 @@ def _matches_prefix(path: str, prefix: str) -> bool:
     return path == prefix or path.startswith(prefix + "/")
 
 
+def _maybe_trailing_slash_stripe_response(
+    scope: Mapping[str, Any],
+    active_twins: Mapping[str, BaseTwin],
+) -> tuple[int, dict[str, Any]] | None:
+    """Return Stripe-shaped JSON 401/404 for trailing-slash /v1/ paths instead of 307 redirects."""
+    stripe_twin = active_twins.get("stripe")
+    if stripe_twin is None:
+        return None
+    stripe_prefix = stripe_twin.meta.mount_prefix.rstrip("/")
+    path = str(scope.get("path", ""))
+    if not (path.startswith(f"{stripe_prefix}/v1/") and path.endswith("/")):
+        return None
+    method = str(scope.get("method", "GET")).upper()
+    subpath = path.removeprefix(stripe_prefix)
+    headers = {
+        k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", ())
+    }
+    auth_error = stripe_twin.authenticate_request(method, subpath, headers)
+    if auth_error is not None:
+        return auth_error
+    return (
+        404,
+        {
+            "error": {
+                "type": "invalid_request_error",
+                "message": f"Unrecognized request URL ({method}: {subpath}).",
+            }
+        },
+    )
+
+
+async def _send_json_response(
+    send: Callable[[dict[str, Any]], Awaitable[None]],
+    status_code: int,
+    payload: Mapping[str, Any],
+) -> None:
+    body = json.dumps(payload).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status_code,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
 class HostRoutingMiddleware:
     """Pure ASGI outermost middleware mapping twin subdomains to mount prefixes."""
 
@@ -358,25 +422,24 @@ class HostRoutingMiddleware:
         active_twins = self._get_active_twins()
         hostname = _extract_host_header(scope)
         twin_name = _match_twin_subdomain(hostname, active_twins)
-        if twin_name is None:
-            await self.app(scope, receive, send)
-            return
+        if twin_name is not None:
+            path = str(scope.get("path", "/")) or "/"
+            mount_prefix = active_twins[twin_name].meta.mount_prefix.rstrip("/")
+            if (
+                mount_prefix
+                and not any(_matches_prefix(path, pfx) for pfx in _CONTROL_PATH_PREFIXES)
+                and not _matches_prefix(path, mount_prefix)
+            ):
+                normalized_path = path if path.startswith("/") else f"/{path}"
+                rewritten = f"{mount_prefix}{normalized_path}"
+                scope["path"] = rewritten
+                if "raw_path" in scope:
+                    scope["raw_path"] = rewritten.encode("latin-1")
 
-        path = str(scope.get("path", "/")) or "/"
-        mount_prefix = active_twins[twin_name].meta.mount_prefix.rstrip("/")
-        if (
-            not mount_prefix
-            or any(_matches_prefix(path, pfx) for pfx in _CONTROL_PATH_PREFIXES)
-            or _matches_prefix(path, mount_prefix)
-        ):
-            await self.app(scope, receive, send)
+        trailing_resp = _maybe_trailing_slash_stripe_response(scope, active_twins)
+        if trailing_resp is not None:
+            await _send_json_response(send, trailing_resp[0], trailing_resp[1])
             return
-
-        normalized_path = path if path.startswith("/") else f"/{path}"
-        rewritten = f"{mount_prefix}{normalized_path}"
-        scope["path"] = rewritten
-        if "raw_path" in scope:
-            scope["raw_path"] = rewritten.encode("latin-1")
         await self.app(scope, receive, send)
 
 
@@ -532,6 +595,7 @@ def create_app(
             latency_ms = active_runtime.store.restore(snapshot_id)
         except SnapshotNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        active_runtime.ensure_twin_schemas()
         return {"snapshot_id": snapshot_id, "latency_ms": round(latency_ms, 3)}
 
     @app.post("/_veritwin/reset", tags=["control"])
@@ -596,6 +660,7 @@ def create_app(
             latency_ms = active_runtime.store.checkout_branch(name)
         except BranchNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        active_runtime.ensure_twin_schemas()
         return {
             "active_branch": active_runtime.store.current_branch,
             "snapshot_id": active_runtime.store.current_snapshot_id,

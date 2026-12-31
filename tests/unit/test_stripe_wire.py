@@ -162,6 +162,16 @@ def test_paginate_rows_cursor_and_validation() -> None:
         paginate_rows(rows, limit=0)
     assert bad_limit.value.status_code == 400
 
+    clamped, has_more_clamped = paginate_rows(rows, limit=101)
+    assert [r["id"] for r in clamped] == [f"id_{i}" for i in range(1, 6)]
+    assert has_more_clamped is False
+
+    with pytest.raises(StripeAPIError) as missing_first:
+        paginate_rows(rows, starting_after="id_missing", ending_before="id_3")
+    assert missing_first.value.status_code == 400
+    assert missing_first.value.code == "resource_missing"
+    assert missing_first.value.param == "starting_after"
+
     with pytest.raises(StripeAPIError) as both_cursors:
         paginate_rows(rows, starting_after="id_1", ending_before="id_3")
     assert both_cursors.value.status_code == 400

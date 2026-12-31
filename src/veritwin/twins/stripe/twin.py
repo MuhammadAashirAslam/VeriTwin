@@ -25,6 +25,7 @@ from veritwin.twins.stripe.form_parser import (
 from veritwin.twins.stripe.models import (
     STRIPE_API_VERSION,
     StripeAPIError,
+    build_ephemeral_card_payment_method,
     generate_stripe_id,
     merge_stripe_metadata,
     paginate_rows,
@@ -82,8 +83,24 @@ _DECLINE_CARD_ERRORS: dict[str, tuple[str, str, str]] = {
 }
 
 
+def _ensure_stripe_columns(conn: sqlite3.Connection) -> None:
+    """Apply additive column migrations on existing Stripe SQLite databases."""
+    columns = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(stripe_payment_intents)").fetchall()
+    }
+    if "canceled_at" not in columns:
+        conn.execute("ALTER TABLE stripe_payment_intents ADD COLUMN canceled_at INTEGER")
+        conn.commit()
+
+
 def _now_ts() -> int:
     return int(time.time())
+
+
+def _parse_limit_query(raw_limit: str | None) -> int:
+    if raw_limit is None:
+        return 10
+    return coerce_int(raw_limit, "limit")
 
 
 def _response_headers(*, idempotent_replayed: bool = False) -> dict[str, str]:
@@ -388,7 +405,7 @@ def _update_payment_intent_record(
             "invalid_request_error",
             f"No such payment_intent: '{pi_id}'",
             code="resource_missing",
-            param="id",
+            param="intent",
         )
     customer_id = row["customer_id"]
     if "customer" in params:
@@ -434,7 +451,7 @@ def _confirm_payment_intent_record(
             "invalid_request_error",
             f"No such payment_intent: '{pi_id}'",
             code="resource_missing",
-            param="id",
+            param="intent",
         )
     if row["status"] == "succeeded":
         raise StripeAPIError(
@@ -457,6 +474,11 @@ def _confirm_payment_intent_record(
     decline = _DECLINE_CARD_ERRORS.get(payment_method)
     if decline is not None:
         code, decline_code, message = decline
+        decline_charge_id = generate_stripe_id("ch")
+        decline_pm = build_ephemeral_card_payment_method(payment_method, now)
+        doc_url = f"https://stripe.com/docs/error-codes/{code.replace('_', '-')}"
+        network_decline = "51" if decline_code == "insufficient_funds" else "05"
+        network_advice = "03" if decline_code == "insufficient_funds" else None
         conn.execute(
             "UPDATE stripe_payment_intents "
             "SET status = 'requires_payment_method', amount_received = 0, latest_charge_id = NULL "
@@ -467,10 +489,28 @@ def _confirm_payment_intent_record(
             "SELECT * FROM stripe_payment_intents WHERE id = ?",
             (pi_id,),
         ).fetchone()
+        last_payment_error: dict[str, Any] = {
+            "advice_code": "try_again_later",
+            "charge": decline_charge_id,
+            "code": code,
+            "decline_code": decline_code,
+            "doc_url": doc_url,
+            "message": message,
+            "network_decline_code": network_decline,
+            "payment_method": decline_pm,
+            "type": "card_error",
+        }
+        if network_advice is not None:
+            last_payment_error["network_advice_code"] = network_advice
+        failed_pi_obj = serialize_payment_intent(
+            failed_pi,
+            last_payment_error=last_payment_error,
+            latest_charge_override=decline_charge_id,
+        )
         _record_event(
             conn,
             "payment_intent.payment_failed",
-            serialize_payment_intent(failed_pi),
+            failed_pi_obj,
             created=now,
         )
         conn.commit()
@@ -480,6 +520,13 @@ def _confirm_payment_intent_record(
             message,
             code=code,
             decline_code=decline_code,
+            doc_url=doc_url,
+            advice_code="try_again_later",
+            network_advice_code=network_advice,
+            network_decline_code=network_decline,
+            charge=decline_charge_id,
+            payment_method=decline_pm,
+            payment_intent=failed_pi_obj,
         )
 
     charge_id = generate_stripe_id("ch")
@@ -604,7 +651,7 @@ def _cancel_payment_intent_record(
             "invalid_request_error",
             f"No such payment_intent: '{pi_id}'",
             code="resource_missing",
-            param="id",
+            param="intent",
         )
     if row["status"] == "succeeded":
         raise StripeAPIError(
@@ -619,13 +666,15 @@ def _cancel_payment_intent_record(
             "invalid_request_error",
             f"PaymentIntent '{pi_id}' is already canceled.",
             code="payment_intent_unexpected_state",
+            payment_intent=serialize_payment_intent(row),
         )
 
     reason = params.get("cancellation_reason")
     conn.execute(
-        "UPDATE stripe_payment_intents SET status = 'canceled', cancellation_reason = ? "
+        "UPDATE stripe_payment_intents "
+        "SET status = 'canceled', cancellation_reason = ?, canceled_at = ? "
         "WHERE id = ?",
-        (reason, pi_id),
+        (reason, _now_ts(), pi_id),
     )
     updated = conn.execute("SELECT * FROM stripe_payment_intents WHERE id = ?", (pi_id,)).fetchone()
     pi_obj = serialize_payment_intent(updated)
@@ -1105,6 +1154,125 @@ def _update_product_record(
     return product_obj
 
 
+def _delete_product_record(conn: sqlite3.Connection, product_id: str) -> dict[str, Any]:
+    row = _require_product(conn, product_id, param="id")
+    price_count = conn.execute(
+        "SELECT COUNT(*) FROM stripe_prices WHERE product_id = ?",
+        (product_id,),
+    ).fetchone()[0]
+    if int(price_count) > 0:
+        raise StripeAPIError(
+            400,
+            "invalid_request_error",
+            "This product cannot be deleted because it has one or more user-created prices.",
+        )
+    conn.execute("DELETE FROM stripe_products WHERE id = ?", (product_id,))
+    result = {"id": row["id"], "object": "product", "deleted": True}
+    _record_event(conn, "product.deleted", result)
+    return result
+
+
+def _update_price_record(
+    conn: sqlite3.Connection,
+    price_id: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    row = _require_price(conn, price_id, param="id")
+    active = (
+        int(coerce_bool(params["active"], "active")) if "active" in params else int(row["active"])
+    )
+    if "metadata" in params:
+        metadata_json = _apply_metadata_patch(row["metadata_json"], params["metadata"])
+    else:
+        metadata_json = row["metadata_json"]
+    conn.execute(
+        "UPDATE stripe_prices SET active = ?, metadata_json = ? WHERE id = ?",
+        (active, metadata_json, price_id),
+    )
+    updated = conn.execute("SELECT * FROM stripe_prices WHERE id = ?", (price_id,)).fetchone()
+    price_obj = serialize_price(updated)
+    _record_event(conn, "price.updated", price_obj)
+    return price_obj
+
+
+def _update_payment_method_record(
+    conn: sqlite3.Connection,
+    pm_id: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    row = _require_payment_method(conn, pm_id, param="payment_method")
+    exp_month = int(row["card_exp_month"])
+    exp_year = int(row["card_exp_year"])
+    card_raw = params.get("card")
+    if isinstance(card_raw, dict):
+        if card_raw.get("exp_month") is not None:
+            exp_month = coerce_int(card_raw["exp_month"], "card[exp_month]")
+        if card_raw.get("exp_year") is not None:
+            exp_year = coerce_int(card_raw["exp_year"], "card[exp_year]")
+    if "metadata" in params:
+        metadata_json = _apply_metadata_patch(row["metadata_json"], params["metadata"])
+    else:
+        metadata_json = row["metadata_json"]
+    conn.execute(
+        "UPDATE stripe_payment_methods "
+        "SET card_exp_month = ?, card_exp_year = ?, metadata_json = ? WHERE id = ?",
+        (exp_month, exp_year, metadata_json, pm_id),
+    )
+    updated = conn.execute("SELECT * FROM stripe_payment_methods WHERE id = ?", (pm_id,)).fetchone()
+    pm_obj = serialize_payment_method(updated)
+    _record_event(conn, "payment_method.updated", pm_obj)
+    return pm_obj
+
+
+def _update_refund_record(
+    conn: sqlite3.Connection,
+    refund_id: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM stripe_refunds WHERE id = ?", (refund_id,)).fetchone()
+    if row is None:
+        raise StripeAPIError(
+            404,
+            "invalid_request_error",
+            f"No such refund: '{refund_id}'",
+            code="resource_missing",
+            param="id",
+        )
+    if "metadata" in params:
+        metadata_json = _apply_metadata_patch(row["metadata_json"], params["metadata"])
+    else:
+        metadata_json = row["metadata_json"]
+    conn.execute(
+        "UPDATE stripe_refunds SET metadata_json = ? WHERE id = ?",
+        (metadata_json, refund_id),
+    )
+    updated = conn.execute("SELECT * FROM stripe_refunds WHERE id = ?", (refund_id,)).fetchone()
+    refund_obj = serialize_refund(updated)
+    _record_event(conn, "refund.updated", refund_obj)
+    return refund_obj
+
+
+def _update_checkout_session_record(
+    conn: sqlite3.Connection,
+    session_id: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    row = _require_checkout_session(conn, session_id, param="id")
+    if "metadata" in params:
+        metadata_json = _apply_metadata_patch(row["metadata_json"], params["metadata"])
+    else:
+        metadata_json = row["metadata_json"]
+    conn.execute(
+        "UPDATE stripe_checkout_sessions SET metadata_json = ? WHERE id = ?",
+        (metadata_json, session_id),
+    )
+    updated = conn.execute(
+        "SELECT * FROM stripe_checkout_sessions WHERE id = ?",
+        (session_id,),
+    ).fetchone()
+    return serialize_checkout_session(updated)
+
+
 def _create_price_record(conn: sqlite3.Connection, params: dict[str, Any]) -> dict[str, Any]:
     raw_currency = params.get("currency")
     if not raw_currency or not str(raw_currency).strip():
@@ -1266,7 +1434,7 @@ def _attach_payment_method_record(
     pm_id: str,
     params: dict[str, Any],
 ) -> dict[str, Any]:
-    _require_payment_method(conn, pm_id, param="id")
+    _require_payment_method(conn, pm_id, param="payment_method")
     raw_customer = params.get("customer")
     if not raw_customer or not str(raw_customer).strip():
         raise StripeAPIError(
@@ -1290,7 +1458,7 @@ def _attach_payment_method_record(
 
 
 def _detach_payment_method_record(conn: sqlite3.Connection, pm_id: str) -> dict[str, Any]:
-    _require_payment_method(conn, pm_id, param="id")
+    _require_payment_method(conn, pm_id, param="payment_method")
     conn.execute(
         "UPDATE stripe_payment_methods SET customer_id = NULL WHERE id = ?",
         (pm_id,),
@@ -1340,6 +1508,18 @@ def _resolve_checkout_line_items(
         if item.get("price"):
             price_id = str(item["price"]).strip()
             price_row = _require_price(conn, price_id, param=f"line_items[{idx}][price]")
+            product_row = conn.execute(
+                "SELECT active FROM stripe_products WHERE id = ?",
+                (price_row["product_id"],),
+            ).fetchone()
+            if product_row is not None and int(product_row["active"]) == 0:
+                raise StripeAPIError(
+                    400,
+                    "invalid_request_error",
+                    f"Product '{price_row['product_id']}' is inactive and cannot be used in "
+                    "Checkout.",
+                    param=f"line_items[{idx}][price]",
+                )
             unit_amount = int(price_row["unit_amount"])
             item_currency = str(price_row["currency"]).lower()
             line_total = unit_amount * quantity
@@ -1621,6 +1801,20 @@ class StripeTwin(BaseTwin):
 
     def schema_sql(self) -> str:
         return _SCHEMA_PATH.read_text(encoding="utf-8")
+
+    def initialize(
+        self,
+        conn: sqlite3.Connection,
+        fixture: dict[str, Any] | None = None,
+    ) -> None:
+        ddl = self.schema_sql().strip()
+        if not ddl:
+            raise ValueError(f"Twin {self.meta.name!r} returned empty schema_sql().")
+        conn.executescript(ddl)
+        _ensure_stripe_columns(conn)
+        if fixture is not None:
+            self.seed(conn, fixture)
+            conn.commit()
 
     def declared_stubs(self) -> tuple[tuple[str, str, str], ...]:
         return (
@@ -1932,12 +2126,13 @@ class StripeTwin(BaseTwin):
         @router.get("/v1/customers")
         async def list_customers(
             request: Request,
-            limit: int = 10,
+            limit: str | None = None,
             starting_after: str | None = None,
             ending_before: str | None = None,
             email: str | None = None,
         ) -> JSONResponse:
             def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                parsed_limit = _parse_limit_query(limit)
                 if email is not None:
                     rows = conn.execute(
                         "SELECT * FROM stripe_customers WHERE deleted = 0 AND email = ? "
@@ -1951,7 +2146,7 @@ class StripeTwin(BaseTwin):
                     ).fetchall()
                 page, has_more = paginate_rows(
                     rows,
-                    limit=limit,
+                    limit=parsed_limit,
                     starting_after=starting_after,
                     ending_before=ending_before,
                 )
@@ -2009,12 +2204,13 @@ class StripeTwin(BaseTwin):
         @router.get("/v1/payment_intents")
         async def list_payment_intents(
             request: Request,
-            limit: int = 10,
+            limit: str | None = None,
             starting_after: str | None = None,
             ending_before: str | None = None,
             customer: str | None = None,
         ) -> JSONResponse:
             def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                parsed_limit = _parse_limit_query(limit)
                 if customer is not None:
                     rows = conn.execute(
                         "SELECT * FROM stripe_payment_intents WHERE customer_id = ? "
@@ -2027,7 +2223,7 @@ class StripeTwin(BaseTwin):
                     ).fetchall()
                 page, has_more = paginate_rows(
                     rows,
-                    limit=limit,
+                    limit=parsed_limit,
                     starting_after=starting_after,
                     ending_before=ending_before,
                 )
@@ -2052,7 +2248,7 @@ class StripeTwin(BaseTwin):
                         "invalid_request_error",
                         f"No such payment_intent: '{pi_id}'",
                         code="resource_missing",
-                        param="id",
+                        param="intent",
                     )
                 return serialize_payment_intent(row)
 
@@ -2086,12 +2282,13 @@ class StripeTwin(BaseTwin):
         @router.get("/v1/charges")
         async def list_charges(
             request: Request,
-            limit: int = 10,
+            limit: str | None = None,
             starting_after: str | None = None,
             ending_before: str | None = None,
             customer: str | None = None,
         ) -> JSONResponse:
             def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                parsed_limit = _parse_limit_query(limit)
                 if customer is not None:
                     rows = conn.execute(
                         "SELECT * FROM stripe_charges WHERE customer_id = ? "
@@ -2104,7 +2301,7 @@ class StripeTwin(BaseTwin):
                     ).fetchall()
                 page, has_more = paginate_rows(
                     rows,
-                    limit=limit,
+                    limit=parsed_limit,
                     starting_after=starting_after,
                     ending_before=ending_before,
                 )
@@ -2149,12 +2346,13 @@ class StripeTwin(BaseTwin):
         @router.get("/v1/refunds")
         async def list_refunds(
             request: Request,
-            limit: int = 10,
+            limit: str | None = None,
             starting_after: str | None = None,
             ending_before: str | None = None,
             charge: str | None = None,
         ) -> JSONResponse:
             def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                parsed_limit = _parse_limit_query(limit)
                 if charge is not None:
                     rows = conn.execute(
                         "SELECT * FROM stripe_refunds WHERE charge_id = ? "
@@ -2167,7 +2365,7 @@ class StripeTwin(BaseTwin):
                     ).fetchall()
                 page, has_more = paginate_rows(
                     rows,
-                    limit=limit,
+                    limit=parsed_limit,
                     starting_after=starting_after,
                     ending_before=ending_before,
                 )
@@ -2198,6 +2396,13 @@ class StripeTwin(BaseTwin):
 
             return await _execute_read(request, _handle)
 
+        @router.post("/v1/refunds/{refund_id}")
+        async def update_refund(refund_id: str, request: Request) -> JSONResponse:
+            return await _execute_write(
+                request,
+                lambda conn, params: _update_refund_record(conn, refund_id, params),
+            )
+
         @router.post("/v1/subscriptions")
         async def create_subscription(request: Request) -> JSONResponse:
             return await _execute_write(request, _create_subscription_record)
@@ -2205,13 +2410,14 @@ class StripeTwin(BaseTwin):
         @router.get("/v1/subscriptions")
         async def list_subscriptions(
             request: Request,
-            limit: int = 10,
+            limit: str | None = None,
             starting_after: str | None = None,
             ending_before: str | None = None,
             customer: str | None = None,
             status: str | None = None,
         ) -> JSONResponse:
             def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                parsed_limit = _parse_limit_query(limit)
                 clauses: list[str] = []
                 values: list[Any] = []
                 if customer is not None:
@@ -2228,7 +2434,7 @@ class StripeTwin(BaseTwin):
                 ).fetchall()
                 page, has_more = paginate_rows(
                     rows,
-                    limit=limit,
+                    limit=parsed_limit,
                     starting_after=starting_after,
                     ending_before=ending_before,
                 )
@@ -2276,12 +2482,13 @@ class StripeTwin(BaseTwin):
         @router.get("/v1/events")
         async def list_events(
             request: Request,
-            limit: int = 10,
+            limit: str | None = None,
             starting_after: str | None = None,
             ending_before: str | None = None,
             type: str | None = None,
         ) -> JSONResponse:
             def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                parsed_limit = _parse_limit_query(limit)
                 if type is not None:
                     rows = conn.execute(
                         "SELECT * FROM stripe_events WHERE type = ? "
@@ -2294,7 +2501,7 @@ class StripeTwin(BaseTwin):
                     ).fetchall()
                 page, has_more = paginate_rows(
                     rows,
-                    limit=limit,
+                    limit=parsed_limit,
                     starting_after=starting_after,
                     ending_before=ending_before,
                 )
@@ -2332,12 +2539,13 @@ class StripeTwin(BaseTwin):
         @router.get("/v1/products")
         async def list_products(
             request: Request,
-            limit: int = 10,
+            limit: str | None = None,
             starting_after: str | None = None,
             ending_before: str | None = None,
             active: str | None = None,
         ) -> JSONResponse:
             def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                parsed_limit = _parse_limit_query(limit)
                 if active is not None:
                     active_flag = 1 if coerce_bool(active, "active") else 0
                     rows = conn.execute(
@@ -2351,7 +2559,7 @@ class StripeTwin(BaseTwin):
                     ).fetchall()
                 page, has_more = paginate_rows(
                     rows,
-                    limit=limit,
+                    limit=parsed_limit,
                     starting_after=starting_after,
                     ending_before=ending_before,
                 )
@@ -2377,6 +2585,13 @@ class StripeTwin(BaseTwin):
                 lambda conn, params: _update_product_record(conn, product_id, params),
             )
 
+        @router.delete("/v1/products/{product_id}")
+        async def delete_product(product_id: str, request: Request) -> JSONResponse:
+            return await _execute_write(
+                request,
+                lambda conn, _params: _delete_product_record(conn, product_id),
+            )
+
         @router.post("/v1/prices")
         async def create_price(request: Request) -> JSONResponse:
             return await _execute_write(request, _create_price_record)
@@ -2384,7 +2599,7 @@ class StripeTwin(BaseTwin):
         @router.get("/v1/prices")
         async def list_prices(
             request: Request,
-            limit: int = 10,
+            limit: str | None = None,
             starting_after: str | None = None,
             ending_before: str | None = None,
             product: str | None = None,
@@ -2392,6 +2607,7 @@ class StripeTwin(BaseTwin):
             type: str | None = None,
         ) -> JSONResponse:
             def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                parsed_limit = _parse_limit_query(limit)
                 clauses: list[str] = []
                 values: list[Any] = []
                 if product is not None:
@@ -2410,7 +2626,7 @@ class StripeTwin(BaseTwin):
                 ).fetchall()
                 page, has_more = paginate_rows(
                     rows,
-                    limit=limit,
+                    limit=parsed_limit,
                     starting_after=starting_after,
                     ending_before=ending_before,
                 )
@@ -2429,6 +2645,13 @@ class StripeTwin(BaseTwin):
                 lambda conn: serialize_price(_require_price(conn, price_id, param="id")),
             )
 
+        @router.post("/v1/prices/{price_id}")
+        async def update_price(price_id: str, request: Request) -> JSONResponse:
+            return await _execute_write(
+                request,
+                lambda conn, params: _update_price_record(conn, price_id, params),
+            )
+
         @router.post("/v1/payment_methods")
         async def create_payment_method(request: Request) -> JSONResponse:
             return await _execute_write(request, _create_payment_method_record)
@@ -2436,13 +2659,14 @@ class StripeTwin(BaseTwin):
         @router.get("/v1/payment_methods")
         async def list_payment_methods(
             request: Request,
-            limit: int = 10,
+            limit: str | None = None,
             starting_after: str | None = None,
             ending_before: str | None = None,
             customer: str | None = None,
             type: str | None = None,
         ) -> JSONResponse:
             def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                parsed_limit = _parse_limit_query(limit)
                 clauses: list[str] = []
                 values: list[Any] = []
                 if customer is not None:
@@ -2459,7 +2683,7 @@ class StripeTwin(BaseTwin):
                 ).fetchall()
                 page, has_more = paginate_rows(
                     rows,
-                    limit=limit,
+                    limit=parsed_limit,
                     starting_after=starting_after,
                     ending_before=ending_before,
                 )
@@ -2476,8 +2700,15 @@ class StripeTwin(BaseTwin):
             return await _execute_read(
                 request,
                 lambda conn: serialize_payment_method(
-                    _require_payment_method(conn, pm_id, param="id")
+                    _require_payment_method(conn, pm_id, param="payment_method")
                 ),
+            )
+
+        @router.post("/v1/payment_methods/{pm_id}")
+        async def update_payment_method(pm_id: str, request: Request) -> JSONResponse:
+            return await _execute_write(
+                request,
+                lambda conn, params: _update_payment_method_record(conn, pm_id, params),
             )
 
         @router.post("/v1/payment_methods/{pm_id}/attach")
@@ -2501,7 +2732,7 @@ class StripeTwin(BaseTwin):
         @router.get("/v1/checkout/sessions")
         async def list_checkout_sessions(
             request: Request,
-            limit: int = 10,
+            limit: str | None = None,
             starting_after: str | None = None,
             ending_before: str | None = None,
             customer: str | None = None,
@@ -2509,6 +2740,7 @@ class StripeTwin(BaseTwin):
             status: str | None = None,
         ) -> JSONResponse:
             def _handle(conn: sqlite3.Connection) -> dict[str, Any]:
+                parsed_limit = _parse_limit_query(limit)
                 clauses: list[str] = []
                 values: list[Any] = []
                 if customer is not None:
@@ -2528,7 +2760,7 @@ class StripeTwin(BaseTwin):
                 ).fetchall()
                 page, has_more = paginate_rows(
                     rows,
-                    limit=limit,
+                    limit=parsed_limit,
                     starting_after=starting_after,
                     ending_before=ending_before,
                 )
@@ -2547,6 +2779,13 @@ class StripeTwin(BaseTwin):
                 lambda conn: serialize_checkout_session(
                     _require_checkout_session(conn, session_id, param="id")
                 ),
+            )
+
+        @router.post("/v1/checkout/sessions/{session_id}")
+        async def update_checkout_session(session_id: str, request: Request) -> JSONResponse:
+            return await _execute_write(
+                request,
+                lambda conn, params: _update_checkout_session_record(conn, session_id, params),
             )
 
         @router.post("/v1/checkout/sessions/{session_id}/expire")
