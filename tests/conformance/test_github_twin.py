@@ -27,7 +27,8 @@ def test_github_twin_passes_conformance_suite() -> None:
 
 def test_default_registry_discovers_both_github_and_stripe() -> None:
     registry = default_registry()
-    assert registry.names() == ("github", "stripe")
+    assert {"github", "stripe"}.issubset(set(registry.names()))
+    assert "resend" in registry.names()
 
 
 def test_get_github_seed_returns_isolated_copies() -> None:
