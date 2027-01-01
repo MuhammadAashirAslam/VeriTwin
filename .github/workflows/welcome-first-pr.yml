@@ -1,0 +1,81 @@
+name: Welcome First-Time Contributor
+
+on:
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  pull-requests: write
+  contents: read
+
+concurrency:
+  group: welcome-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  welcome:
+    name: Welcome first PR contributor
+    if: github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post welcome comment on first PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const issue_number = pr.number;
+            const author = pr.user.login;
+            const association = pr.author_association || "";
+            const marker = "<!-- veritwin-first-pr-welcome -->";
+
+            if (association === "OWNER") {
+              core.info("Skipping welcome comment for repository owner.");
+              return;
+            }
+
+            const existingComments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            if (existingComments.some((c) => (c.body || "").includes(marker))) {
+              core.info("Welcome comment already posted on this PR.");
+              return;
+            }
+
+            const search = await github.rest.search.issuesAndPullRequests({
+              q: `repo:${owner}/${repo} is:pr author:${author}`,
+              per_page: 2,
+            });
+            if (search.data.total_count > 1) {
+              core.info(`${author} already has ${search.data.total_count} PRs in this repo.`);
+              return;
+            }
+
+            const body = [
+              marker,
+              `Welcome @${author}, and thank you for opening your first pull request in VeriTwin!`,
+              "",
+              "Before a maintainer reviews your changes, please double-check:",
+              `- Read our [Contributing Guidelines](https://github.com/${owner}/${repo}/blob/main/CONTRIBUTING.md).`,
+              "- Comment `/assign` on an issue first next time so we can assign it and avoid duplicate work.",
+              "- Run the local checks before marking the PR ready:",
+              "  - `uv run ruff check .`",
+              "  - `uv run ruff format --check .`",
+              "  - `uv run pyright`",
+              "  - `uv run pytest`",
+              "",
+              `If you find VeriTwin useful, consider giving the [repository a star](https://github.com/${owner}/${repo}). It helps more contributors discover the project.`,
+              "",
+              "A maintainer will review your PR shortly.",
+            ].join("\n");
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number,
+              body,
+            });
+            core.info(`Posted welcome comment for first-time contributor @${author}.`);
