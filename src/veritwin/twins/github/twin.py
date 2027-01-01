@@ -21,7 +21,6 @@ from veritwin.twins.github.models import (
     GitHubAPIError,
     build_link_header,
     compute_blob_sha,
-    format_pr_comment_body,
     github_headers,
     normalize_repo_path,
     resolve_github_actor,
@@ -42,6 +41,7 @@ _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 _ISSUE_UPDATE_DEPRECATION_LINK = (
     '<https://docs.github.com/rest/issues/issues#update-an-issue>; rel="deprecation"'
 )
+_MAX_DIFF_POSITION = 2**31 - 1
 _VALID_STATE_REASONS: frozenset[str] = frozenset(
     {"completed", "not_planned", "reopened", "duplicate"}
 )
@@ -77,6 +77,7 @@ GITHUB_TABLES: tuple[str, ...] = (
     "github_pr_labels",
     "github_pr_issue_comments",
     "github_pr_reviews",
+    "github_pr_review_comments",
     "github_repo_files",
 )
 
@@ -449,8 +450,8 @@ def _serialize_pr_row(
     ) + _pr_issue_comments_count(conn, pr_id)
     review_comments_count = int(
         conn.execute(
-            "SELECT COUNT(*) FROM github_pr_reviews "
-            "WHERE pr_id = ? AND state = 'COMMENTED' AND body != ''",
+            "SELECT COUNT(*) FROM github_pr_review_comments c "
+            "JOIN github_pr_reviews r ON r.id = c.review_id WHERE r.pr_id = ?",
             (pr_id,),
         ).fetchone()[0]
     )
@@ -1337,7 +1338,12 @@ def _mirror_comment_to_issue_if_exists(
     body: str,
     now: str,
 ) -> None:
-    """Mirror a non-empty PR review or comment onto a matching issue number if present."""
+    """Mirror a non-empty PR review or comment onto a matching issue number if present.
+
+    GitHub never does this: review bodies and inline comments stay out of
+    `GET /issues/{number}/comments`. It only happens here when a fixture seeds an
+    issue with the same number as the PR, which GitHub's shared numbering rules out.
+    """
     if not body.strip():
         return
     issue_row = conn.execute(
@@ -1353,6 +1359,83 @@ def _mirror_comment_to_issue_if_exists(
         (_next_comment_id(conn), issue_id, actor, body, now, now),
     )
     conn.execute("UPDATE github_issues SET updated_at = ? WHERE id = ?", (now, issue_id))
+
+
+def _require_review(conn: sqlite3.Connection, pr_id: int, review_id: int) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT * FROM github_pr_reviews WHERE id = ? AND pr_id = ?",
+        (review_id, pr_id),
+    ).fetchone()
+    if row is None:
+        raise GitHubAPIError(404, "Not Found")
+    return row
+
+
+def _review_comment_error(field: str, code: str) -> GitHubAPIError:
+    return GitHubAPIError(
+        422,
+        "Validation Failed",
+        errors=[{"resource": "PullRequestReviewComment", "field": field, "code": code}],
+    )
+
+
+def _parse_inline_comments(raw_comments: Any) -> list[dict[str, Any]]:
+    """Validate the `comments` array of a review before anything is written."""
+    if raw_comments is None:
+        return []
+    if not isinstance(raw_comments, list):
+        raise _review_comment_error("comments", "invalid")
+
+    parsed: list[dict[str, Any]] = []
+    for entry in raw_comments:
+        if not isinstance(entry, dict):
+            raise _review_comment_error("comments", "invalid")
+        body = entry.get("body")
+        if body is None:
+            raise _review_comment_error("body", "missing_field")
+        if not isinstance(body, str) or not body.strip():
+            raise _review_comment_error("body", "invalid")
+        path = entry.get("path")
+        if path is not None and (not isinstance(path, str) or not path.strip()):
+            raise _review_comment_error("path", "invalid")
+        for field in ("line", "position"):
+            value = entry.get(field)
+            # bool is an int subclass, so `true` would otherwise be stored as line 1.
+            if value is not None and (
+                type(value) is not int or not 1 <= value <= _MAX_DIFF_POSITION
+            ):
+                raise _review_comment_error(field, "invalid")
+        parsed.append(
+            {
+                "body": body,
+                "path": path.strip() if path is not None else None,
+                "line": entry.get("line"),
+                "position": entry.get("position"),
+            }
+        )
+    return parsed
+
+
+def _insert_review_comment(
+    conn: sqlite3.Connection,
+    review_id: int,
+    comment: dict[str, Any],
+    now: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO github_pr_review_comments "
+        "(review_id, path, line, position, body, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            review_id,
+            comment["path"],
+            comment["line"],
+            comment["position"],
+            comment["body"],
+            now,
+            now,
+        ),
+    )
 
 
 def _create_pr_review_record(
@@ -1386,6 +1469,7 @@ def _create_pr_review_record(
             errors=[{"resource": "PullRequestReview", "field": "body", "code": "invalid"}],
         )
     body = raw_body if raw_body is not None else ""
+    inline_comments = _parse_inline_comments(payload.get("comments"))
 
     repo_id = int(repo_row["id"])
     pr_row = _require_pr(conn, repo_id, pull_number)
@@ -1403,12 +1487,10 @@ def _create_pr_review_record(
             errors=["Can not request changes on your own pull request"],
         )
 
-    raw_comments = payload.get("comments")
-    has_inline_comments = isinstance(raw_comments, list) and len(raw_comments) > 0
     if (
         review_state in {"CHANGES_REQUESTED", "COMMENTED"}
         and not body.strip()
-        and not has_inline_comments
+        and not inline_comments
     ):
         raise GitHubAPIError(
             422,
@@ -1422,16 +1504,59 @@ def _create_pr_review_record(
         "VALUES (?, ?, ?, ?, ?)",
         (int(pr_row["id"]), actor, review_state, body, now),
     )
+    review_id = int(cursor.lastrowid or 0)
+    for comment in inline_comments:
+        _insert_review_comment(conn, review_id, comment, now)
     _mirror_comment_to_issue_if_exists(conn, repo_id, pull_number, actor, body, now)
-    review_row = conn.execute(
-        "SELECT * FROM github_pr_reviews WHERE id = ?",
-        (cursor.lastrowid,),
-    ).fetchone()
     return serialize_review(
-        review_row,
+        _require_review(conn, int(pr_row["id"]), review_id),
         repo_full_name=str(repo_row["full_name"]),
         pr_number=pull_number,
     )
+
+
+def _dismiss_pr_review_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    pull_number: int,
+    review_id: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    pr_id = int(_require_pr(conn, int(repo_row["id"]), pull_number)["id"])
+    review_row = _require_review(conn, pr_id, review_id)
+
+    message = payload.get("message")
+    if not isinstance(message, str) or not message.strip():
+        code = "missing_field" if message is None else "invalid"
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "PullRequestReview", "field": "message", "code": code}],
+        )
+    state = str(review_row["state"])
+    if state not in {"APPROVED", "CHANGES_REQUESTED"}:
+        raise GitHubAPIError(
+            422,
+            "Unprocessable Entity",
+            errors=[f"Can not dismiss a {state.lower()} pull request review"],
+        )
+
+    # The message is not part of a review: GitHub only shows it in the PR timeline.
+    conn.execute("UPDATE github_pr_reviews SET state = 'DISMISSED' WHERE id = ?", (review_id,))
+    return serialize_review(
+        _require_review(conn, pr_id, review_id),
+        repo_full_name=str(repo_row["full_name"]),
+        pr_number=pull_number,
+    )
+
+
+def _pr_comment_rows(conn: sqlite3.Connection, pr_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT c.*, r.author FROM github_pr_review_comments c "
+        "JOIN github_pr_reviews r ON r.id = c.review_id "
+        "WHERE r.pr_id = ? ORDER BY c.id ASC",
+        (pr_id,),
+    ).fetchall()
 
 
 def _create_pr_comment_record(
@@ -1466,19 +1591,17 @@ def _create_pr_comment_record(
     repo_id = int(repo_row["id"])
     pr_row = _require_pr(conn, repo_id, pull_number)
     now = utc_now_iso()
-    stored_body = format_pr_comment_body(body, path=path, line=line)
+    # As on GitHub, a standalone comment belongs to a COMMENTED review with no body.
     cursor = conn.execute(
         "INSERT INTO github_pr_reviews (pr_id, author, state, body, submitted_at) "
-        "VALUES (?, ?, 'COMMENTED', ?, ?)",
-        (int(pr_row["id"]), actor, stored_body, now),
+        "VALUES (?, ?, 'COMMENTED', '', ?)",
+        (int(pr_row["id"]), actor, now),
     )
+    comment = {"body": body, "path": path, "line": line, "position": None}
+    _insert_review_comment(conn, int(cursor.lastrowid or 0), comment, now)
     _mirror_comment_to_issue_if_exists(conn, repo_id, pull_number, actor, body, now)
-    comment_row = conn.execute(
-        "SELECT * FROM github_pr_reviews WHERE id = ?",
-        (cursor.lastrowid,),
-    ).fetchone()
     return serialize_pr_comment(
-        comment_row,
+        _pr_comment_rows(conn, int(pr_row["id"]))[-1],
         repo_full_name=str(repo_row["full_name"]),
         pr_number=pull_number,
     )
@@ -3078,6 +3201,57 @@ class GitHubTwin(BaseTwin):
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
+        @router.get("/repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}")
+        async def get_pr_review(
+            owner: str,
+            repo: str,
+            pull_number: str,
+            review_id: str,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                pull_num = _parse_int_path(pull_number, error_status=404)
+                review_num = _parse_int_path(review_id, error_status=404)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                pr_row = _require_pr(conn, int(repo_row["id"]), pull_num)
+                return _json_response(
+                    serialize_review(
+                        _require_review(conn, int(pr_row["id"]), review_num),
+                        repo_full_name=str(repo_row["full_name"]),
+                        pr_number=pull_num,
+                    )
+                )
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.put("/repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}/dismissals")
+        async def dismiss_pr_review(
+            owner: str,
+            repo: str,
+            pull_number: str,
+            review_id: str,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                pull_num = _parse_int_path(pull_number, error_status=404)
+                review_num = _parse_int_path(review_id, error_status=404)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                review_obj = _dismiss_pr_review_record(
+                    conn, repo_row, pull_num, review_num, payload
+                )
+                conn.commit()
+                return _json_response(review_obj)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
         @router.get("/repos/{owner}/{repo}/pulls/{pull_number}/comments")
         async def list_pr_comments(
             owner: str,
@@ -3094,12 +3268,7 @@ class GitHubTwin(BaseTwin):
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
                 pr_row = _require_pr(conn, int(repo_row["id"]), pull_num)
-                rows = conn.execute(
-                    "SELECT * FROM github_pr_reviews "
-                    "WHERE pr_id = ? AND state = 'COMMENTED' AND body != '' "
-                    "ORDER BY id ASC",
-                    (int(pr_row["id"]),),
-                ).fetchall()
+                rows = _pr_comment_rows(conn, int(pr_row["id"]))
                 repo_full_name = str(repo_row["full_name"])
                 return _json_response(
                     [

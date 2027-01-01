@@ -626,6 +626,176 @@ async def test_github_pr_review_self_and_body_rules(github_env: GitHubClientEnv)
     assert blank_approve.json()["state"] == "APPROVED"
 
 
+async def _open_pr(client: AsyncClient, title: str) -> str:
+    """Open a PR as `contributor` and return its REST path."""
+    resp = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": title, "head": "feat/reviews"},
+        headers={"Authorization": "Bearer actor:contributor"},
+    )
+    assert resp.status_code == 201
+    return f"/github/repos/acme/support/pulls/{resp.json()['number']}"
+
+
+async def test_github_review_inline_comments_are_listed_apart_from_reviews(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "Bearer actor:reviewer"}
+    pr_path = await _open_pr(client, "Inline comments")
+
+    review = await client.post(
+        f"{pr_path}/reviews",
+        json={
+            "event": "APPROVE",
+            "body": "Two small things.",
+            "comments": [
+                {"body": "Rename this.", "path": "src/app.py", "line": 12},
+                {"body": "[x] looks done", "path": "src/app.py", "position": 3},
+            ],
+        },
+        headers=auth,
+    )
+    assert review.status_code == 200
+    review_id = review.json()["id"]
+
+    # A standalone comment gets its own COMMENTED review with an empty body.
+    standalone = await client.post(
+        f"{pr_path}/comments",
+        json={"body": "One more.", "path": "README.md", "line": 1},
+        headers=auth,
+    )
+    assert standalone.status_code == 201
+
+    comments = (await client.get(f"{pr_path}/comments")).json()
+    assert [(c["body"], c["path"], c["line"], c["position"]) for c in comments] == [
+        ("Rename this.", "src/app.py", 12, None),
+        ("[x] looks done", "src/app.py", None, 3),
+        ("One more.", "README.md", 1, None),
+    ]
+    assert comments[2] == standalone.json()
+    assert [c["pull_request_review_id"] for c in comments[:2]] == [review_id, review_id]
+    assert {c["user"]["login"] for c in comments} == {"reviewer"}
+    assert (await client.get(pr_path)).json()["review_comments"] == 3
+
+    reviews = (await client.get(f"{pr_path}/reviews")).json()
+    assert [(r["id"], r["state"], r["body"]) for r in reviews] == [
+        (review_id, "APPROVED", "Two small things."),
+        (comments[2]["pull_request_review_id"], "COMMENTED", ""),
+    ]
+
+
+async def test_github_review_text_stays_out_of_issue_comments(
+    github_env: GitHubClientEnv,
+) -> None:
+    """Checked against api.github.com: neither review bodies nor inline comments show up there."""
+    client = github_env.client
+    pr_path = await _open_pr(client, "No mirroring")
+    review = await client.post(
+        f"{pr_path}/reviews",
+        json={"event": "COMMENT", "body": "Summary", "comments": [{"body": "Inline"}]},
+        headers={"Authorization": "Bearer actor:reviewer"},
+    )
+    assert review.status_code == 200
+
+    issue_comments = await client.get(f"{pr_path.replace('/pulls/', '/issues/')}/comments")
+    assert issue_comments.status_code == 200
+    assert issue_comments.json() == []
+    assert [c["body"] for c in (await client.get(f"{pr_path}/comments")).json()] == ["Inline"]
+
+
+@pytest.mark.parametrize(
+    ("comments", "field", "code"),
+    [
+        ("nope", "comments", "invalid"),
+        (["nope"], "comments", "invalid"),
+        ([{"path": "a.py"}], "body", "missing_field"),
+        ([{"body": "  "}], "body", "invalid"),
+        ([{"body": 5}], "body", "invalid"),
+        ([{"body": "x", "path": ""}], "path", "invalid"),
+        ([{"body": "x", "line": "12"}], "line", "invalid"),
+        ([{"body": "x", "line": True}], "line", "invalid"),
+        ([{"body": "x", "line": 0}], "line", "invalid"),
+        ([{"body": "x", "position": 2**63}], "position", "invalid"),
+    ],
+)
+async def test_github_review_with_a_bad_inline_comment_saves_nothing(
+    github_env: GitHubClientEnv, comments: object, field: str, code: str
+) -> None:
+    client = github_env.client
+    pr_path = await _open_pr(client, "Bad inline comment")
+    if isinstance(comments, list):
+        comments = [{"body": "This one is fine."}, *comments]
+
+    resp = await client.post(
+        f"{pr_path}/reviews",
+        json={"event": "COMMENT", "body": "Summary", "comments": comments},
+        headers={"Authorization": "Bearer actor:reviewer"},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["errors"] == [
+        {"resource": "PullRequestReviewComment", "field": field, "code": code}
+    ]
+    assert (await client.get(f"{pr_path}/reviews")).json() == []
+    assert (await client.get(f"{pr_path}/comments")).json() == []
+
+
+async def test_github_single_review_lookup_and_dismissal(github_env: GitHubClientEnv) -> None:
+    client = github_env.client
+    auth = {"Authorization": "Bearer actor:reviewer"}
+    pr_path = await _open_pr(client, "Dismissals")
+    other_pr_path = await _open_pr(client, "Another PR")
+
+    for event, state in (("APPROVE", "APPROVED"), ("REQUEST_CHANGES", "CHANGES_REQUESTED")):
+        created = await client.post(
+            f"{pr_path}/reviews", json={"event": event, "body": "Reasons"}, headers=auth
+        )
+        review = created.json()
+        review_url = f"{pr_path}/reviews/{review['id']}"
+        assert review["state"] == state
+        fetched = await client.get(review_url)
+        assert fetched.status_code == 200
+        assert fetched.json() == review
+
+        # Nothing below may change the review until a valid dismissal is sent.
+        dismissal = {"message": "Out of date"}
+        assert (await client.put(f"{review_url}/dismissals", json=dismissal)).status_code == 401
+        for body, code in (({}, "missing_field"), ({"message": " "}, "invalid")):
+            bad = await client.put(f"{review_url}/dismissals", json=body, headers=auth)
+            assert bad.status_code == 422
+            assert bad.json()["errors"] == [
+                {"resource": "PullRequestReview", "field": "message", "code": code}
+            ]
+        for missing in (
+            f"{other_pr_path}/reviews/{review['id']}",
+            f"{pr_path}/reviews/9999",
+            f"{pr_path}/reviews/abc",
+            f"/github/repos/acme/support/pulls/9999/reviews/{review['id']}",
+        ):
+            assert (await client.get(missing)).status_code == 404
+            gone = await client.put(f"{missing}/dismissals", json=dismissal, headers=auth)
+            assert gone.status_code == 404
+        assert (await client.get(review_url)).json() == review
+
+        dismissed = await client.put(f"{review_url}/dismissals", json=dismissal, headers=auth)
+        assert dismissed.status_code == 200
+        assert dismissed.json() == {**review, "state": "DISMISSED"}
+        assert (await client.get(review_url)).json()["state"] == "DISMISSED"
+
+        again = await client.put(f"{review_url}/dismissals", json=dismissal, headers=auth)
+        assert again.status_code == 422
+        assert again.json()["errors"] == ["Can not dismiss a dismissed pull request review"]
+
+    comment = await client.post(
+        f"{pr_path}/reviews", json={"event": "COMMENT", "body": "Note"}, headers=auth
+    )
+    refused = await client.put(
+        f"{pr_path}/reviews/{comment.json()['id']}/dismissals", json=dismissal, headers=auth
+    )
+    assert refused.status_code == 422
+    assert refused.json()["errors"] == ["Can not dismiss a commented pull request review"]
+
+
 async def test_github_pr_accessible_via_issue_endpoints(github_env: GitHubClientEnv) -> None:
     client = github_env.client
     auth = {"Authorization": "Bearer actor:maintainer"}
