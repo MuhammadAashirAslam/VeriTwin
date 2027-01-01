@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +12,14 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from veritwin.core.contracts import BaseTwin, MCPToolSpec, TwinMeta
-from veritwin.twins.slack.models import serialize_channel_row
+from veritwin.twins.slack.models import (
+    SlackAPIError,
+    parse_slack_params,
+    serialize_channel_row,
+    slack_error,
+    slack_ok,
+    validate_bearer_token,
+)
 
 SLACK_TABLES: tuple[str, ...] = (
     "slack_workspaces",
@@ -254,32 +261,44 @@ class SlackTwin(BaseTwin):
                 ),
             )
 
+    def authenticate_request(
+        self,
+        method: str,
+        path: str,
+        headers: Mapping[str, str],
+    ) -> tuple[int, dict[str, Any]] | None:
+        try:
+            validate_bearer_token(headers)
+        except SlackAPIError as exc:
+            return (exc.status_code, exc.to_payload())
+        return None
+
     def build_router(self, get_conn: Callable[[], sqlite3.Connection]) -> APIRouter:
         router = APIRouter(tags=["slack"])
 
         @router.post("/api/api.test")
         async def api_test(request: Request) -> JSONResponse:
-            body_args: dict[str, Any] = {}
             raw = await request.body()
-            if raw:
-                try:
-                    parsed = json.loads(raw)
-                except ValueError:
-                    parsed = None
-                if isinstance(parsed, dict):
-                    body_args = parsed
-            args = {**dict(request.query_params), **body_args}
+            try:
+                args = parse_slack_params(
+                    method=request.method,
+                    content_type=request.headers.get("content-type", ""),
+                    raw_body=raw,
+                    query_params=request.query_params,
+                )
+            except SlackAPIError as exc:
+                return JSONResponse(exc.to_payload())
             error = args.get("error")
             if isinstance(error, str) and error:
-                return JSONResponse({"ok": False, "error": error, "args": args})
-            return JSONResponse({"ok": True, "args": args})
+                return JSONResponse(slack_error(error, args=args))
+            return JSONResponse(slack_ok(args=args))
 
         @router.post("/api/auth.test")
         async def auth_test() -> JSONResponse:
             conn = get_conn()
             identity = _fetch_default_identity(conn)
             if identity is None:
-                return JSONResponse({"ok": False, "error": "invalid_auth"})
+                return JSONResponse(slack_error("invalid_auth"))
             return JSONResponse(identity)
 
         return router

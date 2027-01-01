@@ -1,11 +1,39 @@
-"""Typed domain models, errors, and serializers for the Slack twin."""
+"""Typed domain models, errors, wire helpers, and serializers for the Slack twin."""
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import sqlite3
+import threading
+import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import parse_qs
+
+SLACK_MIN_LIMIT = 1
+SLACK_MAX_LIMIT = 1000
+SLACK_DEFAULT_LIMIT = 100
+
+STANDARD_SLACK_ERRORS: frozenset[str] = frozenset(
+    {
+        "not_authed",
+        "invalid_auth",
+        "channel_not_found",
+        "not_in_channel",
+        "invalid_arguments",
+        "message_not_found",
+        "already_reacted",
+        "already_pinned",
+        "invalid_cursor",
+    }
+)
+
+_TS_LOCK = threading.Lock()
+_LAST_TS_SECOND = -1
+_LAST_TS_SEQ = 0
 
 
 class SlackAPIError(Exception):
@@ -18,7 +46,168 @@ class SlackAPIError(Exception):
 
     def to_payload(self) -> dict[str, Any]:
         """Serialize this error as a Slack Web API failure envelope."""
-        return {"ok": False, "error": self.error}
+        return slack_error(self.error)
+
+
+def slack_ok(**fields: Any) -> dict[str, Any]:
+    """Build a standard Slack Web API success envelope: ``{"ok": True, ...}``."""
+    payload: dict[str, Any] = {"ok": True}
+    payload.update(fields)
+    return payload
+
+
+def slack_error(error: str, **fields: Any) -> dict[str, Any]:
+    """Build a standard Slack Web API error envelope: ``{"ok": False, "error": ...}``."""
+    payload: dict[str, Any] = {"ok": False, "error": error}
+    payload.update(fields)
+    return payload
+
+
+def validate_bearer_token(headers: Mapping[str, str]) -> str | None:
+    """Validate a Slack ``Authorization: Bearer xoxb-*|xoxp-*`` header.
+
+    Returns the extracted token on success, or raises ``SlackAPIError`` with
+    ``not_authed`` (missing header) or ``invalid_auth`` (malformed token).
+    """
+    auth_header = ""
+    for key, value in headers.items():
+        if key.lower() == "authorization":
+            auth_header = value.strip()
+            break
+
+    if not auth_header:
+        raise SlackAPIError("not_authed", status_code=401)
+
+    parts = auth_header.split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        raise SlackAPIError("invalid_auth", status_code=401)
+
+    token = parts[1].strip()
+    if not token or any(ch.isspace() for ch in token):
+        raise SlackAPIError("invalid_auth", status_code=401)
+
+    if not token.startswith(("xoxb-", "xoxp-")):
+        raise SlackAPIError("invalid_auth", status_code=401)
+    suffix = token[5:]
+
+    if not suffix:
+        raise SlackAPIError("invalid_auth", status_code=401)
+
+    return token
+
+
+def _decode_json_body(raw_body: bytes) -> dict[str, Any]:
+    try:
+        parsed = json.loads(raw_body)
+    except ValueError as exc:
+        raise SlackAPIError("invalid_arguments") from exc
+    if not isinstance(parsed, dict):
+        raise SlackAPIError("invalid_arguments")
+    return dict(parsed)
+
+
+def _decode_form_body(raw_body: bytes) -> dict[str, Any]:
+    parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
+    result: dict[str, Any] = {}
+    for key, values in parsed.items():
+        if not values:
+            continue
+        result[key] = values[0] if len(values) == 1 else values
+    return result
+
+
+def parse_slack_params(
+    *,
+    method: str,
+    content_type: str = "",
+    raw_body: bytes = b"",
+    query_params: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Parse Slack request parameters from query strings, JSON, or form-encoded bodies."""
+    params: dict[str, Any] = dict(query_params) if query_params else {}
+    if method.upper() == "GET" or not raw_body.strip():
+        return params
+
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    if media_type == "application/json":
+        body_params = _decode_json_body(raw_body)
+    elif media_type == "application/x-www-form-urlencoded":
+        body_params = _decode_form_body(raw_body)
+    elif raw_body.lstrip().startswith(b"{"):
+        body_params = _decode_json_body(raw_body)
+    else:
+        body_params = _decode_form_body(raw_body)
+
+    params.update(body_params)
+    return params
+
+
+def clamp_slack_limit(limit: int | str | None, *, default: int = SLACK_DEFAULT_LIMIT) -> int:
+    """Clamp a Slack pagination ``limit`` into the inclusive ``1..1000`` range."""
+    if limit is None or limit == "":
+        return max(SLACK_MIN_LIMIT, min(SLACK_MAX_LIMIT, default))
+    try:
+        parsed = int(limit)
+    except (TypeError, ValueError) as exc:
+        raise SlackAPIError("invalid_arguments") from exc
+    return max(SLACK_MIN_LIMIT, min(SLACK_MAX_LIMIT, parsed))
+
+
+def encode_cursor(offset: int) -> str:
+    """Encode a non-negative integer offset as a URL-safe base64 Slack cursor."""
+    if offset < 0:
+        raise ValueError("Cursor offset must be non-negative.")
+    raw = f"offset:{offset}".encode()
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def decode_cursor(cursor: str | None) -> int:
+    """Decode a base64 Slack cursor into a non-negative integer offset."""
+    if cursor is None or cursor == "":
+        return 0
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+    except (ValueError, UnicodeDecodeError, binascii.Error) as exc:
+        raise SlackAPIError("invalid_cursor") from exc
+    if not decoded.startswith("offset:"):
+        raise SlackAPIError("invalid_cursor")
+    raw_offset = decoded[7:]
+    if not raw_offset.isdigit():
+        raise SlackAPIError("invalid_cursor")
+    return int(raw_offset)
+
+
+def paginate_items[T](
+    items: Sequence[T],
+    *,
+    cursor: str | None = None,
+    limit: int | str | None = SLACK_DEFAULT_LIMIT,
+) -> tuple[list[T], dict[str, str]]:
+    """Slice ``items`` deterministically and return ``(page, response_metadata)``."""
+    offset = decode_cursor(cursor)
+    page_size = clamp_slack_limit(limit)
+    page = list(items[offset : offset + page_size])
+    next_offset = offset + page_size
+    next_cursor = encode_cursor(next_offset) if next_offset < len(items) else ""
+    return page, {"next_cursor": next_cursor}
+
+
+def generate_slack_ts(*, now: float | None = None) -> str:
+    """Generate a monotonic Slack message timestamp ``"<unix_seconds>.<6_digit_seq>"``."""
+    global _LAST_TS_SECOND, _LAST_TS_SEQ
+    second = int(time.time() if now is None else now)
+    with _TS_LOCK:
+        if second == _LAST_TS_SECOND:
+            _LAST_TS_SEQ += 1
+        elif second > _LAST_TS_SECOND:
+            _LAST_TS_SECOND = second
+            _LAST_TS_SEQ = 0
+        else:
+            second = _LAST_TS_SECOND
+            _LAST_TS_SEQ += 1
+        seq = _LAST_TS_SEQ
+    return f"{second}.{seq:06d}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,10 +298,23 @@ def serialize_message_row(row: sqlite3.Row) -> dict[str, Any]:
 
 
 __all__ = [
+    "SLACK_DEFAULT_LIMIT",
+    "SLACK_MAX_LIMIT",
+    "SLACK_MIN_LIMIT",
+    "STANDARD_SLACK_ERRORS",
     "SlackAPIError",
     "SlackChannel",
     "SlackUser",
     "SlackWorkspace",
+    "clamp_slack_limit",
+    "decode_cursor",
+    "encode_cursor",
+    "generate_slack_ts",
+    "paginate_items",
+    "parse_slack_params",
     "serialize_channel_row",
     "serialize_message_row",
+    "slack_error",
+    "slack_ok",
+    "validate_bearer_token",
 ]
