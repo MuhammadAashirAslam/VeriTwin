@@ -310,6 +310,31 @@ def _serialize_pr_row(
     )
 
 
+def _normalize_label_color(raw_color: Any, *, allow_none: bool = True) -> str:
+    if raw_color is None:
+        if allow_none:
+            return "ededed"
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Label", "field": "color", "code": "invalid"}],
+        )
+    if not isinstance(raw_color, str):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Label", "field": "color", "code": "invalid"}],
+        )
+    value = raw_color[1:] if raw_color.startswith("#") else raw_color
+    if len(value) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in value):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Label", "field": "color", "code": "invalid"}],
+        )
+    return value.lower()
+
+
 def _ensure_label(
     conn: sqlite3.Connection,
     repo_id: int,
@@ -1641,17 +1666,7 @@ class GitHubTwin(BaseTwin):
                         "Validation Failed",
                         errors=[{"resource": "Label", "field": "name", "code": "missing_field"}],
                     )
-                raw_color = payload.get("color")
-                if raw_color is None:
-                    color = "ededed"
-                elif isinstance(raw_color, str):
-                    color = raw_color.lstrip("#") or "ededed"
-                else:
-                    raise GitHubAPIError(
-                        422,
-                        "Validation Failed",
-                        errors=[{"resource": "Label", "field": "color", "code": "invalid"}],
-                    )
+                color = _normalize_label_color(payload.get("color"))
                 raw_description = payload.get("description")
                 if raw_description is None:
                     description = ""
@@ -1690,6 +1705,82 @@ class GitHubTwin(BaseTwin):
                 return _json_response(
                     serialize_label(row, repo_full_name=str(repo_row["full_name"])),
                     status_code=201,
+                )
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.patch("/repos/{owner}/{repo}/labels/{name}")
+        async def update_label(owner: str, repo: str, name: str, request: Request) -> JSONResponse:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                repo_id = int(repo_row["id"])
+                existing = conn.execute(
+                    "SELECT * FROM github_labels WHERE repo_id = ? AND name = ?",
+                    (repo_id, name),
+                ).fetchone()
+                if existing is None:
+                    raise GitHubAPIError(404, "Not Found")
+                label_id = int(existing["id"])
+                new_name = str(existing["name"])
+                if "new_name" in payload and payload["new_name"] is not None:
+                    raw_new = payload["new_name"]
+                    if not isinstance(raw_new, str) or not raw_new.strip():
+                        raise GitHubAPIError(
+                            422,
+                            "Validation Failed",
+                            errors=[{"resource": "Label", "field": "new_name", "code": "invalid"}],
+                        )
+                    new_name = raw_new.strip()
+                    if new_name != str(existing["name"]):
+                        duplicate = conn.execute(
+                            "SELECT 1 FROM github_labels "
+                            "WHERE repo_id = ? AND name = ? AND id != ?",
+                            (repo_id, new_name, label_id),
+                        ).fetchone()
+                        if duplicate is not None:
+                            raise GitHubAPIError(
+                                422,
+                                "Validation Failed",
+                                errors=[
+                                    {
+                                        "resource": "Label",
+                                        "field": "new_name",
+                                        "code": "already_exists",
+                                    }
+                                ],
+                            )
+                color = str(existing["color"])
+                if "color" in payload:
+                    color = _normalize_label_color(payload["color"], allow_none=False)
+                description = str(existing["description"])
+                if "description" in payload:
+                    raw_description = payload["description"]
+                    if raw_description is None:
+                        description = ""
+                    elif isinstance(raw_description, str):
+                        description = raw_description
+                    else:
+                        raise GitHubAPIError(
+                            422,
+                            "Validation Failed",
+                            errors=[
+                                {"resource": "Label", "field": "description", "code": "invalid"}
+                            ],
+                        )
+                conn.execute(
+                    "UPDATE github_labels SET name = ?, color = ?, description = ? WHERE id = ?",
+                    (new_name, color, description, label_id),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM github_labels WHERE id = ?",
+                    (label_id,),
+                ).fetchone()
+                return _json_response(
+                    serialize_label(row, repo_full_name=str(repo_row["full_name"]))
                 )
             except GitHubAPIError as exc:
                 return _error_response(exc)

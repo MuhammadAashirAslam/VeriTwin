@@ -692,3 +692,75 @@ async def test_github_malformed_and_non_object_json_status_consistency(
         non_obj = await client.request(method, path, json=["not-an-object"], headers=auth)
         assert non_obj.status_code == 422, f"{method} {path} -> {non_obj.status_code}"
         assert non_obj.json()["status"] == "422"
+
+
+async def test_label_color_validation_and_patch_endpoint(github_env: GitHubClientEnv) -> None:
+    client = github_env.client
+    auth = {"Authorization": "Bearer actor:triage-bot"}
+
+    for bad_color in ["not-hex", "12345", "1234567", "gggggg", "#12345", "#zzzzzz", ""]:
+        resp = await client.post(
+            "/github/repos/acme/support/labels",
+            json={"name": "bad-color", "color": bad_color},
+            headers=auth,
+        )
+        assert resp.status_code == 422, bad_color
+        body = resp.json()
+        assert body["status"] == "422"
+        assert body["errors"] == [{"resource": "Label", "field": "color", "code": "invalid"}]
+
+    ok = await client.post(
+        "/github/repos/acme/support/labels",
+        json={"name": "hex-ok", "color": "#A1B2C3", "description": "Six hex digits"},
+        headers=auth,
+    )
+    assert ok.status_code == 201
+    assert ok.json()["color"] == "a1b2c3"
+    assert ok.json()["description"] == "Six hex digits"
+
+    patched = await client.patch(
+        "/github/repos/acme/support/labels/billing",
+        json={"new_name": "invoices", "color": "#00FF00", "description": "Money owed"},
+        headers=auth,
+    )
+    assert patched.status_code == 200
+    patched_body = patched.json()
+    assert patched_body["name"] == "invoices"
+    assert patched_body["color"] == "00ff00"
+    assert patched_body["description"] == "Money owed"
+    assert patched_body["url"].endswith("/labels/invoices")
+
+    duplicate = await client.patch(
+        "/github/repos/acme/support/labels/invoices",
+        json={"new_name": "bug"},
+        headers=auth,
+    )
+    assert duplicate.status_code == 422
+    assert duplicate.json()["errors"] == [
+        {"resource": "Label", "field": "new_name", "code": "already_exists"}
+    ]
+
+    missing = await client.patch(
+        "/github/repos/acme/support/labels/does-not-exist",
+        json={"color": "ffffff"},
+        headers=auth,
+    )
+    assert missing.status_code == 404
+
+    bad_patch_color = await client.patch(
+        "/github/repos/acme/support/labels/bug",
+        json={"color": "blue"},
+        headers=auth,
+    )
+    assert bad_patch_color.status_code == 422
+    assert bad_patch_color.json()["errors"] == [
+        {"resource": "Label", "field": "color", "code": "invalid"}
+    ]
+
+    cleared = await client.patch(
+        "/github/repos/acme/support/labels/bug",
+        json={"description": None},
+        headers=auth,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["description"] is None

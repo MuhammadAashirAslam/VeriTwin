@@ -288,6 +288,104 @@ async def test_issue_labels_get_post_put_delete(depth_env: GitHubDepthEnv) -> No
     assert [lbl["name"] for lbl in deleted.json()] == ["verified"]
 
 
+async def test_label_spaces_patch_and_put_replacement(depth_env: GitHubDepthEnv) -> None:
+    client = depth_env.client
+    auth = {"Authorization": "Bearer actor:triage"}
+    spaced = "good first issue"
+    encoded = "good%20first%20issue"
+    renamed = "help wanted"
+    renamed_encoded = "help%20wanted"
+
+    created = await client.post(
+        "/github/repos/acme/support/labels",
+        json={"name": spaced, "color": "#00FF00", "description": "Starter"},
+        headers=auth,
+    )
+    assert created.status_code == 201
+    assert created.json()["name"] == spaced
+    assert created.json()["color"] == "00ff00"
+    assert created.json()["url"].endswith(f"/labels/{encoded}")
+
+    listed = await client.get("/github/repos/acme/support/labels")
+    assert listed.status_code == 200
+    assert spaced in [lbl["name"] for lbl in listed.json()]
+
+    patched = await client.patch(
+        f"/github/repos/acme/support/labels/{encoded}",
+        json={"new_name": renamed, "description": "Renamed label"},
+        headers=auth,
+    )
+    assert patched.status_code == 200
+    assert patched.json()["name"] == renamed
+    assert patched.json()["description"] == "Renamed label"
+    assert patched.json()["url"].endswith(f"/labels/{renamed_encoded}")
+
+    old_name = await client.get(
+        "/github/repos/acme/support/labels",
+    )
+    assert spaced not in [lbl["name"] for lbl in old_name.json()]
+    assert renamed in [lbl["name"] for lbl in old_name.json()]
+
+    cleared = await client.patch(
+        f"/github/repos/acme/support/labels/{renamed_encoded}",
+        json={"description": None},
+        headers=auth,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["description"] is None
+
+    # Attach the spaced label to issue #42 and round-trip through URL-encoded paths.
+    added = await client.post(
+        "/github/repos/acme/support/issues/42/labels",
+        json={"labels": [renamed]},
+        headers=auth,
+    )
+    assert added.status_code == 200
+    assert renamed in [lbl["name"] for lbl in added.json()]
+
+    renamed_back = await client.patch(
+        f"/github/repos/acme/support/labels/{renamed_encoded}",
+        json={"new_name": spaced},
+        headers=auth,
+    )
+    assert renamed_back.status_code == 200
+    assert renamed_back.json()["name"] == spaced
+    issue_labels = await client.get("/github/repos/acme/support/issues/42/labels")
+    assert issue_labels.status_code == 200
+    spaced_entries = [lbl for lbl in issue_labels.json() if lbl["name"] == spaced]
+    assert len(spaced_entries) == 1
+    assert spaced_entries[0]["url"].endswith(f"/labels/{encoded}")
+
+    removed = await client.delete(
+        f"/github/repos/acme/support/issues/42/labels/{encoded}",
+        headers=auth,
+    )
+    assert removed.status_code == 200
+    assert spaced not in [lbl["name"] for lbl in removed.json()]
+
+    # PUT replaces the whole label set on the issue; an empty list clears it.
+    replaced = await client.put(
+        "/github/repos/acme/support/issues/42/labels",
+        json={"labels": [renamed]},
+        headers=auth,
+    )
+    assert replaced.status_code == 200
+    assert [lbl["name"] for lbl in replaced.json()] == [renamed]
+    cleared_issue = await client.put(
+        "/github/repos/acme/support/issues/42/labels",
+        json={"labels": []},
+        headers=auth,
+    )
+    assert cleared_issue.status_code == 200
+    assert cleared_issue.json() == []
+
+    deleted_repo_label = await client.delete(
+        f"/github/repos/acme/support/labels/{renamed_encoded}",
+        headers=auth,
+    )
+    assert deleted_repo_label.status_code == 204
+
+
 async def test_pr_review_and_comment_mirroring(depth_env: GitHubDepthEnv) -> None:
     client = depth_env.client
     auth = {"Authorization": "Bearer actor:reviewer"}
