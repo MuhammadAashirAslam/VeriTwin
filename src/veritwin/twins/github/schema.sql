@@ -24,6 +24,24 @@ CREATE TABLE IF NOT EXISTS github_labels (
     UNIQUE (repo_id, name)
 );
 
+CREATE TABLE IF NOT EXISTS github_milestones (
+    id INTEGER PRIMARY KEY,
+    repo_id INTEGER NOT NULL REFERENCES github_repos (id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    creator TEXT NOT NULL DEFAULT 'system',
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'closed')),
+    due_on TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    closed_at TEXT,
+    UNIQUE (repo_id, number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_milestones_repo_state
+    ON github_milestones (repo_id, state);
+
 CREATE TABLE IF NOT EXISTS github_issues (
     id INTEGER PRIMARY KEY,
     repo_id INTEGER NOT NULL REFERENCES github_repos (id) ON DELETE CASCADE,
@@ -38,6 +56,7 @@ CREATE TABLE IF NOT EXISTS github_issues (
     closed_at TEXT,
     closed_by TEXT,
     state_reason TEXT,
+    milestone_number INTEGER,
     UNIQUE (repo_id, number)
 );
 
