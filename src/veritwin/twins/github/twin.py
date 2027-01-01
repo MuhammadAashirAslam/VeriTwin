@@ -69,6 +69,8 @@ GITHUB_TABLES: tuple[str, ...] = (
     "github_issue_labels",
     "github_issue_comments",
     "github_pull_requests",
+    "github_pr_labels",
+    "github_pr_issue_comments",
     "github_pr_reviews",
     "github_repo_files",
 )
@@ -223,12 +225,7 @@ def _serialize_issue_or_pr_row(
             payload["pull_request"] = _pr_summary_obj(repo_full_name, pr_row)
         return payload
     if pr_row is not None:
-        return serialize_pr_as_issue(
-            pr_row,
-            repo_full_name=repo_full_name,
-            labels=[],
-            comments_count=0,
-        )
+        return _serialize_pr_as_issue_row(conn, pr_row, repo_full_name)
     raise GitHubAPIError(404, "Not Found")
 
 
@@ -251,12 +248,7 @@ def _update_pr_as_issue_record(
     pull_number = int(pr_row["number"])
     _update_pr_record(conn, repo_row, pull_number, payload)
     updated_pr = _require_pr(conn, int(repo_row["id"]), pull_number)
-    return serialize_pr_as_issue(
-        updated_pr,
-        repo_full_name=str(repo_row["full_name"]),
-        labels=[],
-        comments_count=0,
-    )
+    return _serialize_pr_as_issue_row(conn, updated_pr, str(repo_row["full_name"]))
 
 
 def _fetch_issue_labels(
@@ -272,6 +264,44 @@ def _fetch_issue_labels(
         (issue_id,),
     ).fetchall()
     return [serialize_label(r, repo_full_name=repo_full_name) for r in rows]
+
+
+def _fetch_pr_labels(
+    conn: sqlite3.Connection,
+    pr_id: int,
+    *,
+    repo_full_name: str = "",
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT l.* FROM github_labels l "
+        "JOIN github_pr_labels pl ON pl.label_id = l.id "
+        "WHERE pl.pr_id = ? ORDER BY l.name ASC",
+        (pr_id,),
+    ).fetchall()
+    return [serialize_label(r, repo_full_name=repo_full_name) for r in rows]
+
+
+def _pr_issue_comments_count(conn: sqlite3.Connection, pr_id: int) -> int:
+    return int(
+        conn.execute(
+            "SELECT COUNT(*) FROM github_pr_issue_comments WHERE pr_id = ?",
+            (pr_id,),
+        ).fetchone()[0]
+    )
+
+
+def _serialize_pr_as_issue_row(
+    conn: sqlite3.Connection,
+    pr_row: sqlite3.Row,
+    repo_full_name: str,
+) -> dict[str, Any]:
+    pr_id = int(pr_row["id"])
+    return serialize_pr_as_issue(
+        pr_row,
+        repo_full_name=repo_full_name,
+        labels=_fetch_pr_labels(conn, pr_id, repo_full_name=repo_full_name),
+        comments_count=_pr_issue_comments_count(conn, pr_id),
+    )
 
 
 def _serialize_issue_row(
@@ -306,7 +336,7 @@ def _serialize_pr_row(
             "WHERE i.repo_id = ? AND i.number = ?",
             (repo_id, pr_number),
         ).fetchone()[0]
-    )
+    ) + _pr_issue_comments_count(conn, pr_id)
     review_comments_count = int(
         conn.execute(
             "SELECT COUNT(*) FROM github_pr_reviews "
@@ -381,6 +411,18 @@ def _attach_labels(conn: sqlite3.Connection, repo_id: int, issue_id: int, names:
         conn.execute(
             "INSERT OR IGNORE INTO github_issue_labels (issue_id, label_id) VALUES (?, ?)",
             (issue_id, int(label_row["id"])),
+        )
+
+
+def _attach_pr_labels(conn: sqlite3.Connection, repo_id: int, pr_id: int, names: list[str]) -> None:
+    for raw_name in names:
+        label_name = str(raw_name).strip()
+        if not label_name:
+            continue
+        label_row = _ensure_label(conn, repo_id, label_name)
+        conn.execute(
+            "INSERT OR IGNORE INTO github_pr_labels (pr_id, label_id) VALUES (?, ?)",
+            (pr_id, int(label_row["id"])),
         )
 
 
@@ -653,13 +695,7 @@ def _update_issue_record(
     return _serialize_issue_row(conn, updated, str(repo_row["full_name"]))
 
 
-def _create_issue_comment_record(
-    conn: sqlite3.Connection,
-    repo_row: sqlite3.Row,
-    issue_number: int,
-    actor: str,
-    payload: dict[str, Any],
-) -> dict[str, Any]:
+def _require_comment_body(payload: dict[str, Any]) -> str:
     if "body" not in payload or payload.get("body") is None:
         raise GitHubAPIError(422, 'Invalid request.\n\n"body" wasn\'t supplied.')
     raw_body = payload.get("body")
@@ -669,6 +705,17 @@ def _create_issue_comment_record(
             "Validation Failed",
             errors=[{"resource": "IssueComment", "field": "body", "code": "missing_field"}],
         )
+    return raw_body
+
+
+def _create_issue_comment_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    issue_number: int,
+    actor: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    raw_body = _require_comment_body(payload)
     repo_id = int(repo_row["id"])
     issue_row = _require_issue(conn, repo_id, issue_number)
     issue_id = int(issue_row["id"])
@@ -687,6 +734,33 @@ def _create_issue_comment_record(
         comment_row,
         repo_full_name=str(repo_row["full_name"]),
         issue_number=issue_number,
+    )
+
+
+def _create_pr_issue_comment_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    pr_row: sqlite3.Row,
+    actor: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    raw_body = _require_comment_body(payload)
+    pr_id = int(pr_row["id"])
+    now = utc_now_iso()
+    cursor = conn.execute(
+        "INSERT INTO github_pr_issue_comments (pr_id, author, body, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (pr_id, actor, raw_body, now, now),
+    )
+    conn.execute("UPDATE github_pull_requests SET updated_at = ? WHERE id = ?", (now, pr_id))
+    comment_row = conn.execute(
+        "SELECT * FROM github_pr_issue_comments WHERE id = ?",
+        (cursor.lastrowid,),
+    ).fetchone()
+    return serialize_comment(
+        comment_row,
+        repo_full_name=str(repo_row["full_name"]),
+        issue_number=int(pr_row["number"]),
     )
 
 
@@ -1907,8 +1981,13 @@ class GitHubTwin(BaseTwin):
                     pr_summary = _pr_summary_obj(repo_full_name, pr_row)
                     if pr_num in by_number:
                         by_number[pr_num]["pull_request"] = pr_summary
-                    elif not required_labels:
-                        items.append(serialize_pr_as_issue(pr_row, repo_full_name=repo_full_name))
+                        continue
+                    pr_item = _serialize_pr_as_issue_row(conn, pr_row, repo_full_name)
+                    if required_labels:
+                        present = {str(label["name"]) for label in pr_item["labels"]}
+                        if any(name not in present for name in required_labels):
+                            continue
+                    items.append(pr_item)
 
                 reverse = dir_key == "desc"
                 if sort_key == "comments":
@@ -2067,8 +2146,15 @@ class GitHubTwin(BaseTwin):
                 repo_id = int(repo_row["id"])
                 issue_row = _find_issue(conn, repo_id, issue_num)
                 if issue_row is None:
-                    if _find_pr(conn, repo_id, issue_num) is not None:
-                        return _json_response([])
+                    pr_row = _find_pr(conn, repo_id, issue_num)
+                    if pr_row is not None:
+                        return _json_response(
+                            _fetch_pr_labels(
+                                conn,
+                                int(pr_row["id"]),
+                                repo_full_name=str(repo_row["full_name"]),
+                            )
+                        )
                     raise GitHubAPIError(404, "Not Found")
                 return _json_response(
                     _fetch_issue_labels(
@@ -2094,7 +2180,17 @@ class GitHubTwin(BaseTwin):
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
                 repo_id = int(repo_row["id"])
-                issue_row = _require_issue(conn, repo_id, issue_num)
+                issue_row = _find_issue(conn, repo_id, issue_num)
+                if issue_row is None:
+                    pr_row = _find_pr(conn, repo_id, issue_num)
+                    if pr_row is None:
+                        raise GitHubAPIError(404, "Not Found")
+                    pr_id = int(pr_row["id"])
+                    _attach_pr_labels(conn, repo_id, pr_id, labels)
+                    conn.commit()
+                    return _json_response(
+                        _fetch_pr_labels(conn, pr_id, repo_full_name=str(repo_row["full_name"]))
+                    )
                 issue_id = int(issue_row["id"])
                 _attach_labels(conn, repo_id, issue_id, labels)
                 conn.commit()
@@ -2118,7 +2214,18 @@ class GitHubTwin(BaseTwin):
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
                 repo_id = int(repo_row["id"])
-                issue_row = _require_issue(conn, repo_id, issue_num)
+                issue_row = _find_issue(conn, repo_id, issue_num)
+                if issue_row is None:
+                    pr_row = _find_pr(conn, repo_id, issue_num)
+                    if pr_row is None:
+                        raise GitHubAPIError(404, "Not Found")
+                    pr_id = int(pr_row["id"])
+                    conn.execute("DELETE FROM github_pr_labels WHERE pr_id = ?", (pr_id,))
+                    _attach_pr_labels(conn, repo_id, pr_id, labels)
+                    conn.commit()
+                    return _json_response(
+                        _fetch_pr_labels(conn, pr_id, repo_full_name=str(repo_row["full_name"]))
+                    )
                 issue_id = int(issue_row["id"])
                 conn.execute("DELETE FROM github_issue_labels WHERE issue_id = ?", (issue_id,))
                 _attach_labels(conn, repo_id, issue_id, labels)
@@ -2143,14 +2250,28 @@ class GitHubTwin(BaseTwin):
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
                 repo_id = int(repo_row["id"])
-                issue_row = _require_issue(conn, repo_id, issue_num)
-                issue_id = int(issue_row["id"])
+                issue_row = _find_issue(conn, repo_id, issue_num)
+                pr_row = None if issue_row is not None else _find_pr(conn, repo_id, issue_num)
+                if issue_row is None and pr_row is None:
+                    raise GitHubAPIError(404, "Not Found")
                 label_row = conn.execute(
                     "SELECT id FROM github_labels WHERE repo_id = ? AND name = ?",
                     (repo_id, name),
                 ).fetchone()
                 if label_row is None:
                     raise GitHubAPIError(404, "Label does not exist")
+                if issue_row is None:
+                    assert pr_row is not None
+                    pr_id = int(pr_row["id"])
+                    conn.execute(
+                        "DELETE FROM github_pr_labels WHERE pr_id = ? AND label_id = ?",
+                        (pr_id, int(label_row["id"])),
+                    )
+                    conn.commit()
+                    return _json_response(
+                        _fetch_pr_labels(conn, pr_id, repo_full_name=str(repo_row["full_name"]))
+                    )
+                issue_id = int(issue_row["id"])
                 conn.execute(
                     "DELETE FROM github_issue_labels WHERE issue_id = ? AND label_id = ?",
                     (issue_id, int(label_row["id"])),
@@ -2186,13 +2307,18 @@ class GitHubTwin(BaseTwin):
                 repo_id = int(repo_row["id"])
                 issue_row = _find_issue(conn, repo_id, issue_num)
                 if issue_row is None:
-                    if _find_pr(conn, repo_id, issue_num) is not None:
-                        return _json_response([])
-                    raise GitHubAPIError(404, "Not Found")
-                rows = conn.execute(
-                    "SELECT * FROM github_issue_comments WHERE issue_id = ? ORDER BY id ASC",
-                    (int(issue_row["id"]),),
-                ).fetchall()
+                    pr_row = _find_pr(conn, repo_id, issue_num)
+                    if pr_row is None:
+                        raise GitHubAPIError(404, "Not Found")
+                    rows = conn.execute(
+                        "SELECT * FROM github_pr_issue_comments WHERE pr_id = ? ORDER BY id ASC",
+                        (int(pr_row["id"]),),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM github_issue_comments WHERE issue_id = ? ORDER BY id ASC",
+                        (int(issue_row["id"]),),
+                    ).fetchall()
                 total = len(rows)
                 start = (page_num - 1) * per_page_num
                 page_rows = rows[start : start + per_page_num]
@@ -2227,6 +2353,16 @@ class GitHubTwin(BaseTwin):
                 payload = await _parse_json_body(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
+                repo_id = int(repo_row["id"])
+                if _find_issue(conn, repo_id, issue_num) is None:
+                    pr_row = _find_pr(conn, repo_id, issue_num)
+                    if pr_row is None:
+                        raise GitHubAPIError(404, "Not Found")
+                    comment_obj = _create_pr_issue_comment_record(
+                        conn, repo_row, pr_row, actor, payload
+                    )
+                    conn.commit()
+                    return _json_response(comment_obj, status_code=201)
                 comment_obj = _create_issue_comment_record(
                     conn, repo_row, issue_num, actor, payload
                 )
