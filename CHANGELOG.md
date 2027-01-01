@@ -10,6 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Generate a runnable resource catalog and conformance test with `veritwin scaffold`.
+- GitHub twin: `GET /pulls/{pull_number}/reviews/{review_id}` and
+  `PUT /pulls/{pull_number}/reviews/{review_id}/dismissals`.
+- `POST /github/graphql`: `viewer` and `repository` queries plus the `addComment`
+  and `createCommitOnBranch` mutations, on the same tables and node ids as REST.
+- Slack webhooks: `chat.postMessage` and `reactions.add` map to signed Events API
+  `event_callback` payloads (`message.channels` and `reaction_added`).
+
+### Changed
+
+- Slack webhooks: the `message.posted` event is replaced by Slack's own names
+  (`message.channels`, `message.groups`, `message.im`), and calls that return
+  `{"ok": false}` no longer send an event.
+- Webhooks sent after a `commit_then_fail` fault now carry the response the twin
+  committed instead of the request body.
+- GitHub twin: inline `comments` sent with a review are validated, stored, and
+  returned by `GET /pulls/{pull_number}/comments`. That list no longer includes
+  review bodies, which matches GitHub.
+- The head and base `sha` of a GitHub pull request now change when files on that
+  branch change, so they can be used as `expectedHeadOid`.
 
 ## [0.1.0] - 2026-12-30
 

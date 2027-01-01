@@ -957,6 +957,7 @@ class ChaosMiddleware:
             state["veritwin_chaos_events"] = chaos_records
             scope["veritwin.committed_but_failed"] = True
             scope["veritwin.committed_status"] = original_status
+            scope["veritwin.committed_body"] = b"".join(body_chunks)
 
             out_headers: list[tuple[bytes, bytes]] = [(b"content-type", b"application/json")]
             for key, val in fail_headers.items():

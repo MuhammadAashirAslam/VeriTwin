@@ -14,8 +14,12 @@ _TEMPLATES = Path(__file__).with_name("templates")
 
 
 def _resources(path: Path) -> list[str]:
+    text = path.read_text(encoding="utf-8")
     try:
-        spec = yaml.safe_load(path.read_text(encoding="utf-8"))
+        try:
+            spec = json.loads(text)
+        except json.JSONDecodeError:
+            spec = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise ValueError("Invalid YAML or JSON document") from exc
     if not isinstance(spec, dict) or not str(spec.get("openapi", "")).startswith("3."):

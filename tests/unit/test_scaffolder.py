@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import importlib
+import json
+import shutil
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,6 +30,16 @@ async def test_generated_twin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     twins = tmp_path / "src/veritwin/twins"
     assert (tmp_path / "tests/conformance/test_pet_store_twin.py").is_file()
     monkeypatch.setattr(veritwin.twins, "__path__", [str(twins), *veritwin.twins.__path__])
+    monkeypatch.setattr(veritwin.twins, "pet_store", None, raising=False)
+    try:
+        await _check_plugin()
+    finally:
+        for name in list(sys.modules):
+            if name == "veritwin.twins.pet_store" or name.startswith("veritwin.twins.pet_store."):
+                del sys.modules[name]
+
+
+async def _check_plugin() -> None:
     plugin = importlib.import_module("veritwin.twins.pet_store")
     seeds = importlib.import_module("veritwin.twins.pet_store.seeds")
     fixture = seeds.get_pet_store_seed("default")
@@ -101,3 +115,25 @@ def test_output_cannot_follow_link_outside_project(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="Unsafe output"):
         scaffold(spec, "example", root, overwrite=True)
     assert not list(outside.iterdir())
+
+
+def test_generated_quality(tmp_path: Path) -> None:
+    spec = tmp_path / "api.json"
+    spec.write_text('{\n\t"openapi": "3.1.0", "components": {"schemas": {"Pet": {}}}}')
+    scaffold(spec, "google-calendar", tmp_path)
+    for command in (["ruff", "check"], ["ruff", "format", "--check"]):
+        subprocess.run([*command, str(tmp_path)], check=True)
+    project = Path(__file__).resolve().parents[2]
+    shutil.copytree(project / "src", tmp_path / "src", dirs_exist_ok=True)
+    config = tmp_path / "pyrightconfig.json"
+    config.write_text(
+        json.dumps(
+            {
+                "extends": str(project / "pyproject.toml"),
+                "include": ["src/veritwin/twins/google_calendar", "tests"],
+                "extraPaths": ["src"],
+                "venvPath": str(project),
+            }
+        )
+    )
+    subprocess.run(["pyright", "--project", str(config)], check=True)

@@ -255,15 +255,81 @@ def _github_event_envelope(
     }
 
 
-def _slack_event_envelope(event_type: str, data_obj: Any, timestamp: int) -> dict[str, Any]:
-    return {
+def _slack_event_envelope(
+    event: dict[str, Any], timestamp: int, *, team_id: Any = None
+) -> dict[str, Any]:
+    envelope: dict[str, Any] = {
         "type": "event_callback",
+        "event_id": f"Ev{uuid.uuid4().hex[:10].upper()}",
         "event_time": timestamp,
-        "event": {
-            "type": event_type,
-            "data": data_obj if data_obj is not None else {},
-        },
+        "event": event,
     }
+    if team_id:
+        envelope["team_id"] = team_id
+    return envelope
+
+
+def _slack_message_event(req_body: Any, resp_body: Any) -> tuple[str, dict[str, Any]]:
+    """Build the subscription name and inner ``message`` event for ``chat.postMessage``."""
+    message = _mapping_field(resp_body, "message")
+    if isinstance(message, Mapping):
+        event = dict(message)
+    else:
+        fields = ("text", "blocks", "attachments", "thread_ts")
+        event = {
+            key: value for key in fields if (value := _mapping_field(req_body, key)) is not None
+        }
+    event["type"] = "message"
+
+    channel = _mapping_field(resp_body, "channel") or _mapping_field(req_body, "channel")
+    if channel:
+        event["channel"] = channel
+    ts = _mapping_field(resp_body, "ts") or event.get("ts")
+    if ts:
+        event["ts"] = ts
+        event["event_ts"] = ts
+
+    # Slack names the subscription after the conversation kind, which the ID prefix encodes.
+    channel_type = {"G": "group", "D": "im"}.get(str(channel or "")[:1], "channel")
+    event["channel_type"] = channel_type
+    subscription = "message.im" if channel_type == "im" else f"message.{channel_type}s"
+    return subscription, event
+
+
+def _slack_reaction_event(req_body: Any, timestamp: int) -> dict[str, Any]:
+    """Build the inner ``reaction_added`` event; ``reactions.add`` only replies ``{"ok": true}``."""
+    return {
+        "type": "reaction_added",
+        "reaction": _mapping_field(req_body, "name"),
+        "item": {
+            "type": "message",
+            "channel": _mapping_field(req_body, "channel"),
+            "ts": _mapping_field(req_body, "timestamp"),
+        },
+        "event_ts": f"{timestamp}.000000",
+    }
+
+
+def _slack_events(
+    method: str, segments: list[str], req_body: Any, resp_body: Any, timestamp: int
+) -> list[tuple[str, dict[str, Any]]]:
+    """Map a Slack Web API call to the Events API callbacks it triggers."""
+    # Slack reports failures as HTTP 200 with ``{"ok": false}``, so the status code is not enough.
+    if method != "POST" or not segments or _mapping_field(resp_body, "ok") is False:
+        return []
+    api_method = segments[1:] if segments[0] == "api" else segments
+
+    if api_method == ["chat.postMessage"]:
+        event_type, event = _slack_message_event(req_body, resp_body)
+        return [(event_type, _slack_event_envelope(event, timestamp, team_id=event.get("team")))]
+    if api_method == ["reactions.add"]:
+        event = _slack_reaction_event(req_body, timestamp)
+        return [("reaction_added", _slack_event_envelope(event, timestamp))]
+    if api_method == ["conversations.create"]:
+        data_obj = resp_body if resp_body is not None else req_body
+        event = {"type": "channel.created", "data": data_obj if data_obj is not None else {}}
+        return [("channel.created", _slack_event_envelope(event, timestamp))]
+    return []
 
 
 class WebhookDispatcher:
@@ -521,28 +587,7 @@ class WebhookDispatcher:
             return events
 
         if svc == "slack":
-            seg_tuple = tuple(segments)
-            if upper_method == "POST" and seg_tuple in {
-                ("api", "chat.postMessage"),
-                ("chat.postMessage",),
-            }:
-                events.append(
-                    (
-                        "message.posted",
-                        _slack_event_envelope("message.posted", data_obj, now_ts),
-                    )
-                )
-            elif upper_method == "POST" and seg_tuple in {
-                ("api", "conversations.create"),
-                ("conversations.create",),
-            }:
-                events.append(
-                    (
-                        "channel.created",
-                        _slack_event_envelope("channel.created", data_obj, now_ts),
-                    )
-                )
-            return events
+            return _slack_events(upper_method, segments, req_body, resp_body, now_ts)
 
         return events
 
@@ -623,12 +668,15 @@ class WebhookDispatcher:
         status_code: int = 200,
         committed_but_failed: bool = False,
     ) -> list[WebhookDeliveryRecord]:
-        """Emit signed webhook deliveries for a committed mutating HTTP request."""
+        """Emit signed webhook deliveries for a committed mutating HTTP request.
+
+        When ``committed_but_failed`` is set, ``resp_body`` must be the response the twin
+        committed (or ``None`` if unknown), not the injected failure the client received.
+        """
         if not committed_but_failed and not (200 <= status_code < 300):
             return []
 
-        effective_resp = None if committed_but_failed else resp_body
-        mapped_events = self.events_for_http(service, method, path, req_body, effective_resp)
+        mapped_events = self.events_for_http(service, method, path, req_body, resp_body)
         if not mapped_events:
             return []
 
@@ -788,7 +836,11 @@ class WebhookMiddleware:
         committed_but_failed = scope.get("veritwin.committed_but_failed") is True
         if (200 <= status_code < 300) or committed_but_failed:
             req_body = _decode_body(request_bytes, req_content_type)
-            resp_body = _decode_body(b"".join(response_chunks), resp_content_type)
+            if committed_but_failed:
+                # The client got an injected failure; the event must describe what was committed.
+                resp_body = _decode_body(scope.get("veritwin.committed_body", b""), None)
+            else:
+                resp_body = _decode_body(b"".join(response_chunks), resp_content_type)
             self.dispatcher.dispatch_http_mutation(
                 service=service,
                 method=method,

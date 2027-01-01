@@ -25,7 +25,12 @@ async def _list_tool(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str
 class ${class_name}(BaseTwin):
     @property
     def meta(self) -> TwinMeta:
-        return TwinMeta("${name}", "0.1.0", "/${name}", ("${table}",))
+        return TwinMeta(
+            "${name}",
+            "0.1.0",
+            "/${name}",
+            ("${table}",),
+        )
 
     def schema_sql(self) -> str:
         return Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
