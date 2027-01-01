@@ -73,6 +73,9 @@ def test_contributing_security_and_changelog_exist_with_key_sections() -> None:
         "BaseTwin",
         "src/veritwin/twins/_conformance/suite.py",
         "Conventional Commits",
+        "Claiming an Issue",
+        "/assign",
+        "/unassign",
     ):
         assert snippet in contributing, f"Missing {snippet!r} in CONTRIBUTING.md"
 
@@ -144,6 +147,8 @@ def test_assign_and_welcome_workflows_are_fork_safe_yaml() -> None:
         "CONTRIBUTING.md",
         "/assign",
         "/unassign",
+        'startsWith(">")',
+        "commands.size !== 1",
     ):
         assert snippet in assign_raw, f"Missing {snippet!r} in assign.yml"
 
