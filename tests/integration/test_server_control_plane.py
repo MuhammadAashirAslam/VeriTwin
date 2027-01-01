@@ -47,16 +47,16 @@ async def test_health_and_twins_discovery(server_env: ServerEnv) -> None:
     assert health.status_code == 200
     body = health.json()
     assert body["status"] == "ok"
-    assert body["twins"] == ["github", "resend", "stripe"]
+    assert body["twins"] == ["github", "resend", "slack", "stripe"]
     assert body["active_branch"] == "main"
     assert body["current_snapshot_id"] == server_env.runtime.baseline_snapshot_id
 
     twins_resp = await client.get("/_veritwin/twins")
     assert twins_resp.status_code == 200
     twins = twins_resp.json()["twins"]
-    assert [t["name"] for t in twins] == ["github", "resend", "stripe"]
+    assert [t["name"] for t in twins] == ["github", "resend", "slack", "stripe"]
     tool_counts = {t["name"]: t["tool_count"] for t in twins}
-    assert tool_counts == {"github": 15, "resend": 2, "stripe": 13}
+    assert tool_counts == {"github": 15, "resend": 2, "slack": 1, "stripe": 13}
 
 
 async def test_cross_twin_snapshot_diff_branches_and_reset(server_env: ServerEnv) -> None:
