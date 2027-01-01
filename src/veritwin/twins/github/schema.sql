@@ -84,6 +84,24 @@ CREATE TABLE IF NOT EXISTS github_pull_requests (
 CREATE INDEX IF NOT EXISTS idx_github_pull_requests_repo_state
     ON github_pull_requests (repo_id, state);
 
+CREATE TABLE IF NOT EXISTS github_pr_labels (
+    pr_id INTEGER NOT NULL REFERENCES github_pull_requests (id) ON DELETE CASCADE,
+    label_id INTEGER NOT NULL REFERENCES github_labels (id) ON DELETE CASCADE,
+    PRIMARY KEY (pr_id, label_id)
+);
+
+CREATE TABLE IF NOT EXISTS github_pr_issue_comments (
+    id INTEGER PRIMARY KEY,
+    pr_id INTEGER NOT NULL REFERENCES github_pull_requests (id) ON DELETE CASCADE,
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_pr_issue_comments_pr
+    ON github_pr_issue_comments (pr_id);
+
 CREATE TABLE IF NOT EXISTS github_pr_reviews (
     id INTEGER PRIMARY KEY,
     pr_id INTEGER NOT NULL REFERENCES github_pull_requests (id) ON DELETE CASCADE,

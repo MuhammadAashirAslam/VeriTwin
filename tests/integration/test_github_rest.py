@@ -836,3 +836,163 @@ async def test_label_color_validation_and_patch_endpoint(github_env: GitHubClien
     assert patched_slash.json()["name"] == "type/bug"
     assert patched_slash.json()["color"] == "0000ff"
     assert patched_slash.json()["description"] == "Slashed label"
+
+
+async def test_github_pr_issue_writes_without_shadow_issue(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+    conn = github_env.conn
+
+    created = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "PR with issue-style writes", "head": "feat/pr-writes"},
+        headers=auth,
+    )
+    assert created.status_code == 201
+    pr_num = int(created.json()["number"])
+    issues_before = int(conn.execute("SELECT COUNT(*) FROM github_issues").fetchone()[0])
+
+    added = await client.post(
+        f"/github/repos/acme/support/issues/{pr_num}/labels",
+        json={"labels": ["billing"]},
+        headers=auth,
+    )
+    assert added.status_code == 200
+    assert [label["name"] for label in added.json()] == ["billing"]
+
+    fetched = await client.get(f"/github/repos/acme/support/issues/{pr_num}/labels")
+    assert fetched.status_code == 200
+    assert [label["name"] for label in fetched.json()] == ["billing"]
+
+    replaced = await client.put(
+        f"/github/repos/acme/support/issues/{pr_num}/labels",
+        json={"labels": ["bug", "billing"]},
+        headers=auth,
+    )
+    assert replaced.status_code == 200
+    assert [label["name"] for label in replaced.json()] == ["billing", "bug"]
+
+    removed = await client.delete(
+        f"/github/repos/acme/support/issues/{pr_num}/labels/billing",
+        headers=auth,
+    )
+    assert removed.status_code == 200
+    assert [label["name"] for label in removed.json()] == ["bug"]
+
+    comment = await client.post(
+        f"/github/repos/acme/support/issues/{pr_num}/comments",
+        json={"body": "Looks good to me"},
+        headers=auth,
+    )
+    assert comment.status_code == 201
+    assert comment.json()["body"] == "Looks good to me"
+
+    listed = await client.get(f"/github/repos/acme/support/issues/{pr_num}/comments")
+    assert listed.status_code == 200
+    assert [item["body"] for item in listed.json()] == ["Looks good to me"]
+
+    # The issue view carries the PR's own labels and comment count.
+    as_issue = await client.get(f"/github/repos/acme/support/issues/{pr_num}")
+    assert as_issue.status_code == 200
+    assert [label["name"] for label in as_issue.json()["labels"]] == ["bug"]
+    assert as_issue.json()["comments"] == 1
+
+    # GET /issues?labels= now includes labeled PRs with accurate counts.
+    filtered = await client.get("/github/repos/acme/support/issues", params={"labels": "bug"})
+    assert filtered.status_code == 200
+    matched = next(item for item in filtered.json() if item["number"] == pr_num)
+    assert matched["comments"] == 1
+    assert [label["name"] for label in matched["labels"]] == ["bug"]
+
+    unlabeled = await client.get("/github/repos/acme/support/issues", params={"labels": "billing"})
+    assert pr_num not in [item["number"] for item in unlabeled.json()]
+
+    pr_view = await client.get(f"/github/repos/acme/support/pulls/{pr_num}")
+    assert pr_view.status_code == 200
+    assert pr_view.json()["comments"] == 1
+    assert [label["name"] for label in pr_view.json()["labels"]] == ["bug"]
+
+    # PUT with an empty list clears the labels; a label name that does not exist is a 404.
+    cleared = await client.put(
+        f"/github/repos/acme/support/issues/{pr_num}/labels",
+        json={"labels": []},
+        headers=auth,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json() == []
+    unknown_label = await client.delete(
+        f"/github/repos/acme/support/issues/{pr_num}/labels/does-not-exist",
+        headers=auth,
+    )
+    assert unknown_label.status_code == 404
+
+    blank_comment = await client.post(
+        f"/github/repos/acme/support/issues/{pr_num}/comments",
+        json={"body": "   "},
+        headers=auth,
+    )
+    assert blank_comment.status_code == 422
+
+    # No shadow issue row was created for the PR.
+    issues_after = int(conn.execute("SELECT COUNT(*) FROM github_issues").fetchone()[0])
+    assert issues_after == issues_before
+
+    missing = await client.post(
+        "/github/repos/acme/support/issues/999999/labels",
+        json={"labels": ["bug"]},
+        headers=auth,
+    )
+    assert missing.status_code == 404
+
+
+async def test_github_pr_comment_ids_share_the_issue_comment_counter(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+
+    issue = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Issue with a comment"},
+        headers=auth,
+    )
+    assert issue.status_code == 201
+    issue_num = int(issue.json()["number"])
+    issue_comment = await client.post(
+        f"/github/repos/acme/support/issues/{issue_num}/comments",
+        json={"body": "On the issue"},
+        headers=auth,
+    )
+    assert issue_comment.status_code == 201
+
+    pr = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "PR with a comment", "head": "feat/comment-ids"},
+        headers=auth,
+    )
+    assert pr.status_code == 201
+    pr_num = int(pr.json()["number"])
+    pr_comment = await client.post(
+        f"/github/repos/acme/support/issues/{pr_num}/comments",
+        json={"body": "On the pull request"},
+        headers=auth,
+    )
+    assert pr_comment.status_code == 201
+
+    # One counter across both tables: the ids differ and each one resolves to its own comment.
+    assert pr_comment.json()["id"] != issue_comment.json()["id"]
+
+    fetched_issue = await client.get(
+        f"/github/repos/acme/support/issues/comments/{issue_comment.json()['id']}"
+    )
+    assert fetched_issue.status_code == 200
+    assert fetched_issue.json()["body"] == "On the issue"
+
+    fetched_pr = await client.get(
+        f"/github/repos/acme/support/issues/comments/{pr_comment.json()['id']}"
+    )
+    assert fetched_pr.status_code == 200
+    assert fetched_pr.json()["body"] == "On the pull request"
+    assert fetched_pr.json()["issue_url"].endswith(f"/issues/{pr_num}")
