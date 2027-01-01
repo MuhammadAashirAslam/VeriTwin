@@ -376,12 +376,45 @@ def serialize_comment(
     }
 
 
+def serialize_milestone(
+    row: sqlite3.Row,
+    *,
+    repo_full_name: str,
+    open_issues: int = 0,
+    closed_issues: int = 0,
+) -> dict[str, Any]:
+    """Convert a github_milestones row to GitHub REST Milestone JSON."""
+    milestone_id = int(row["id"])
+    number = int(row["number"])
+    repo_url = f"https://api.github.com/repos/{repo_full_name}"
+    milestone_url = f"{repo_url}/milestones/{number}"
+    return {
+        "url": milestone_url,
+        "html_url": f"https://github.com/{repo_full_name}/milestone/{number}",
+        "labels_url": f"{milestone_url}/labels",
+        "id": milestone_id,
+        "node_id": _node_id("MI", milestone_id),
+        "number": number,
+        "title": str(row["title"]),
+        "description": str(row["description"]) or None,
+        "creator": _user_obj(str(row["creator"])),
+        "open_issues": open_issues,
+        "closed_issues": closed_issues,
+        "state": str(row["state"]),
+        "created_at": str(row["created_at"]),
+        "updated_at": str(row["updated_at"]),
+        "due_on": row["due_on"],
+        "closed_at": row["closed_at"],
+    }
+
+
 def serialize_issue(
     row: sqlite3.Row,
     *,
     repo_full_name: str,
     labels: list[dict[str, Any]],
     comments_count: int,
+    milestone: dict[str, Any] | None = None,
     pull_request: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Convert a github_issues row to GitHub REST Issue JSON."""
@@ -416,7 +449,7 @@ def serialize_issue(
         "labels": labels,
         "assignee": assignee_obj,
         "assignees": [assignee_obj] if assignee_obj is not None else [],
-        "milestone": None,
+        "milestone": milestone,
         "locked": False,
         "active_lock_reason": None,
         "comments": comments_count,
@@ -773,6 +806,7 @@ __all__ = [
     "serialize_comment",
     "serialize_issue",
     "serialize_label",
+    "serialize_milestone",
     "serialize_pr_as_issue",
     "serialize_pr_comment",
     "serialize_pull_request",

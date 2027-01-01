@@ -996,3 +996,308 @@ async def test_github_pr_comment_ids_share_the_issue_comment_counter(
     assert fetched_pr.status_code == 200
     assert fetched_pr.json()["body"] == "On the pull request"
     assert fetched_pr.json()["issue_url"].endswith(f"/issues/{pr_num}")
+
+
+async def test_github_issue_comment_edit_and_delete(github_env: GitHubClientEnv) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+
+    created = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Comment edits"},
+        headers=auth,
+    )
+    issue_num = int(created.json()["number"])
+    comment = await client.post(
+        f"/github/repos/acme/support/issues/{issue_num}/comments",
+        json={"body": "First draft"},
+        headers=auth,
+    )
+    assert comment.status_code == 201
+    comment_id = int(comment.json()["id"])
+
+    patched = await client.patch(
+        f"/github/repos/acme/support/issues/comments/{comment_id}",
+        json={"body": "Second draft"},
+        headers=auth,
+    )
+    assert patched.status_code == 200
+    assert patched.json()["body"] == "Second draft"
+    assert patched.json()["id"] == comment_id
+    assert patched.json()["updated_at"] >= patched.json()["created_at"]
+
+    blank = await client.patch(
+        f"/github/repos/acme/support/issues/comments/{comment_id}",
+        json={"body": "   "},
+        headers=auth,
+    )
+    assert blank.status_code == 422
+
+    unauthenticated = await client.patch(
+        f"/github/repos/acme/support/issues/comments/{comment_id}",
+        json={"body": "no auth"},
+    )
+    assert unauthenticated.status_code == 401
+
+    # Another repo cannot see or touch this comment.
+    other_repo = await client.get(
+        f"/github/repos/acme/internal/issues/comments/{comment_id}", headers=auth
+    )
+    assert other_repo.status_code == 404
+    other_patch = await client.patch(
+        f"/github/repos/acme/internal/issues/comments/{comment_id}",
+        json={"body": "nope"},
+        headers=auth,
+    )
+    assert other_patch.status_code == 404
+
+    deleted = await client.delete(
+        f"/github/repos/acme/support/issues/comments/{comment_id}", headers=auth
+    )
+    assert deleted.status_code == 204
+    gone = await client.get(f"/github/repos/acme/support/issues/comments/{comment_id}")
+    assert gone.status_code == 404
+    missing_delete = await client.delete(
+        f"/github/repos/acme/support/issues/comments/{comment_id}", headers=auth
+    )
+    assert missing_delete.status_code == 404
+
+
+async def test_github_milestones_crud_and_issue_attachment(github_env: GitHubClientEnv) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+
+    created = await client.post(
+        "/github/repos/acme/support/milestones",
+        json={"title": "v1.0", "description": "First release", "due_on": "2027-02-01T00:00:00Z"},
+        headers=auth,
+    )
+    assert created.status_code == 201
+    milestone = created.json()
+    assert milestone["number"] == 1
+    assert milestone["title"] == "v1.0"
+    assert milestone["state"] == "open"
+    assert milestone["open_issues"] == 0
+
+    second = await client.post(
+        "/github/repos/acme/support/milestones", json={"title": "v1.1"}, headers=auth
+    )
+    assert second.status_code == 201
+    assert second.json()["number"] == 2
+
+    bad_state = await client.post(
+        "/github/repos/acme/support/milestones",
+        json={"title": "bad", "state": "nope"},
+        headers=auth,
+    )
+    assert bad_state.status_code == 422
+    missing_title = await client.post(
+        "/github/repos/acme/support/milestones", json={}, headers=auth
+    )
+    assert missing_title.status_code == 422
+
+    # Attaching a milestone to an issue, then clearing it again.
+    issue = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Milestoned issue", "milestone": 1},
+        headers=auth,
+    )
+    assert issue.status_code == 201
+    assert issue.json()["milestone"]["number"] == 1
+    issue_num = int(issue.json()["number"])
+
+    refreshed = await client.get("/github/repos/acme/support/milestones/1")
+    assert refreshed.json()["open_issues"] == 1
+
+    unknown_milestone = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Bad milestone", "milestone": 99},
+        headers=auth,
+    )
+    assert unknown_milestone.status_code == 422
+
+    cleared = await client.patch(
+        f"/github/repos/acme/support/issues/{issue_num}",
+        json={"milestone": None},
+        headers=auth,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["milestone"] is None
+
+    # State filtering and closing a milestone.
+    closed = await client.patch(
+        "/github/repos/acme/support/milestones/2", json={"state": "closed"}, headers=auth
+    )
+    assert closed.status_code == 200
+    assert closed.json()["state"] == "closed"
+    assert closed.json()["closed_at"] is not None
+
+    open_only = await client.get("/github/repos/acme/support/milestones", params={"state": "open"})
+    assert [m["number"] for m in open_only.json()] == [1]
+    closed_only = await client.get(
+        "/github/repos/acme/support/milestones", params={"state": "closed"}
+    )
+    assert [m["number"] for m in closed_only.json()] == [2]
+    everything = await client.get("/github/repos/acme/support/milestones", params={"state": "all"})
+    assert [m["number"] for m in everything.json()] == [1, 2]
+
+    # Deleting a milestone clears the issue references and returns 204.
+    reattached = await client.patch(
+        f"/github/repos/acme/support/issues/{issue_num}",
+        json={"milestone": 1},
+        headers=auth,
+    )
+    assert reattached.json()["milestone"]["number"] == 1
+
+    deleted = await client.delete("/github/repos/acme/support/milestones/1", headers=auth)
+    assert deleted.status_code == 204
+    gone = await client.get("/github/repos/acme/support/milestones/1")
+    assert gone.status_code == 404
+    after_delete = await client.get(f"/github/repos/acme/support/issues/{issue_num}")
+    assert after_delete.json()["milestone"] is None
+    assert (
+        await client.delete("/github/repos/acme/support/milestones/1", headers=auth)
+    ).status_code == 404
+
+
+async def test_github_pr_comment_edits_and_id_monotonicity(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+
+    pr = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "PR comment edits", "head": "feat/pr-comment-edits"},
+        headers=auth,
+    )
+    pr_num = int(pr.json()["number"])
+    created = await client.post(
+        f"/github/repos/acme/support/issues/{pr_num}/comments",
+        json={"body": "First pass"},
+        headers=auth,
+    )
+    assert created.status_code == 201
+    comment_id = int(created.json()["id"])
+
+    patched = await client.patch(
+        f"/github/repos/acme/support/issues/comments/{comment_id}",
+        json={"body": "Second pass"},
+        headers=auth,
+    )
+    assert patched.status_code == 200
+    assert patched.json()["body"] == "Second pass"
+    assert patched.json()["issue_url"].endswith(f"/issues/{pr_num}")
+
+    non_string = await client.patch(
+        f"/github/repos/acme/support/issues/comments/{comment_id}",
+        json={"body": 7},
+        headers=auth,
+    )
+    assert non_string.status_code == 422
+
+    unauthenticated = await client.delete(
+        f"/github/repos/acme/support/issues/comments/{comment_id}"
+    )
+    assert unauthenticated.status_code == 401
+    cross_repo = await client.delete(
+        f"/github/repos/acme/internal/issues/comments/{comment_id}", headers=auth
+    )
+    assert cross_repo.status_code == 404
+
+    deleted = await client.delete(
+        f"/github/repos/acme/support/issues/comments/{comment_id}", headers=auth
+    )
+    assert deleted.status_code == 204
+    assert deleted.headers["X-GitHub-Api-Version"] == "2022-11-28"
+
+    # Deleting the newest comment must not hand its id to the next one.
+    fresh = await client.post(
+        f"/github/repos/acme/support/issues/{pr_num}/comments",
+        json={"body": "After the delete"},
+        headers=auth,
+    )
+    assert fresh.status_code == 201
+    assert int(fresh.json()["id"]) > comment_id
+
+
+async def test_github_milestone_sorting_pagination_and_reopen(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+
+    dated_late = await client.post(
+        "/github/repos/acme/support/milestones",
+        json={"title": "late", "due_on": "2027-03-01T00:00:00Z"},
+        headers=auth,
+    )
+    dated_early = await client.post(
+        "/github/repos/acme/support/milestones",
+        json={"title": "early", "due_on": "2027-02-01T00:00:00Z"},
+        headers=auth,
+    )
+    undated = await client.post(
+        "/github/repos/acme/support/milestones", json={"title": "undated"}, headers=auth
+    )
+    assert dated_late.status_code == dated_early.status_code == undated.status_code == 201
+
+    ascending = await client.get("/github/repos/acme/support/milestones")
+    assert [m["title"] for m in ascending.json()] == ["early", "late", "undated"]
+
+    descending = await client.get(
+        "/github/repos/acme/support/milestones", params={"direction": "desc"}
+    )
+    # Undated milestones stay last in both directions.
+    assert [m["title"] for m in descending.json()] == ["late", "early", "undated"]
+
+    by_completeness = await client.get(
+        "/github/repos/acme/support/milestones", params={"sort": "completeness"}
+    )
+    assert [m["title"] for m in by_completeness.json()] == ["late", "early", "undated"]
+
+    page_one = await client.get(
+        "/github/repos/acme/support/milestones", params={"per_page": 2, "page": 1}
+    )
+    assert len(page_one.json()) == 2
+    assert 'rel="next"' in page_one.headers["Link"]
+    page_two = await client.get(
+        "/github/repos/acme/support/milestones", params={"per_page": 2, "page": 2}
+    )
+    assert len(page_two.json()) == 1
+
+    # Closed counts, then reopening clears closed_at.
+    closed = await client.patch(
+        "/github/repos/acme/support/milestones/1", json={"state": "closed"}, headers=auth
+    )
+    assert closed.status_code == 200
+    assert closed.json()["closed_at"] is not None
+    reopened = await client.patch(
+        "/github/repos/acme/support/milestones/1", json={"state": "open"}, headers=auth
+    )
+    assert reopened.status_code == 200
+    assert reopened.json()["closed_at"] is None
+    assert reopened.json()["state"] == "open"
+
+    issue = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Closes into milestone", "milestone": 1},
+        headers=auth,
+    )
+    assert issue.status_code == 201
+    await client.patch(
+        f"/github/repos/acme/support/issues/{issue.json()['number']}",
+        json={"state": "closed"},
+        headers=auth,
+    )
+    counts = await client.get("/github/repos/acme/support/milestones/1")
+    assert counts.json()["open_issues"] == 0
+    assert counts.json()["closed_issues"] == 1
+
+    for bad in (True, "1"):
+        invalid = await client.post(
+            "/github/repos/acme/support/issues",
+            json={"title": "bad milestone", "milestone": bad},
+            headers=auth,
+        )
+        assert invalid.status_code == 422, bad

@@ -28,6 +28,7 @@ from veritwin.twins.github.models import (
     serialize_comment,
     serialize_issue,
     serialize_label,
+    serialize_milestone,
     serialize_pr_as_issue,
     serialize_pr_comment,
     serialize_pull_request,
@@ -58,6 +59,9 @@ def _ensure_github_issue_columns(conn: sqlite3.Connection) -> None:
     if "state_reason" not in existing_cols:
         conn.execute("ALTER TABLE github_issues ADD COLUMN state_reason TEXT")
         altered = True
+    if "milestone_number" not in existing_cols:
+        conn.execute("ALTER TABLE github_issues ADD COLUMN milestone_number INTEGER")
+        altered = True
     if altered:
         conn.commit()
 
@@ -68,6 +72,7 @@ GITHUB_TABLES: tuple[str, ...] = (
     "github_issues",
     "github_issue_labels",
     "github_issue_comments",
+    "github_milestones",
     "github_pull_requests",
     "github_pr_labels",
     "github_pr_issue_comments",
@@ -282,15 +287,28 @@ def _fetch_pr_labels(
 
 
 def _next_comment_id(conn: sqlite3.Connection) -> int:
-    """Allocate the next comment id from the counter shared by issues and pull requests."""
-    row = conn.execute(
-        "SELECT MAX(id) FROM ("
-        "SELECT MAX(id) AS id FROM github_issue_comments "
-        "UNION ALL "
-        "SELECT MAX(id) AS id FROM github_pr_issue_comments"
-        ")"
-    ).fetchone()
-    return int(row[0] or 0) + 1
+    """Allocate the next comment id from the counter shared by issues and pull requests.
+
+    The high-water mark is persisted in ``_vt_github_comment_seq`` so deleting the newest comment
+    cannot hand its id to the next one; ``_vt_`` tables are ignored by snapshots and diffs.
+    """
+    row = conn.execute("SELECT next_id FROM _vt_github_comment_seq WHERE id = 1").fetchone()
+    if row is None:
+        max_row = conn.execute(
+            "SELECT MAX(id) FROM ("
+            "SELECT MAX(id) AS id FROM github_issue_comments "
+            "UNION ALL "
+            "SELECT MAX(id) AS id FROM github_pr_issue_comments"
+            ")"
+        ).fetchone()
+        next_id = int(max_row[0] or 0) + 1
+        conn.execute(
+            "INSERT INTO _vt_github_comment_seq (id, next_id) VALUES (1, ?)", (next_id + 1,)
+        )
+        return next_id
+    next_id = int(row[0])
+    conn.execute("UPDATE _vt_github_comment_seq SET next_id = ? WHERE id = 1", (next_id + 1,))
+    return next_id
 
 
 def _pr_issue_comments_count(conn: sqlite3.Connection, pr_id: int) -> int:
@@ -316,6 +334,69 @@ def _serialize_pr_as_issue_row(
     )
 
 
+def _find_milestone(
+    conn: sqlite3.Connection, repo_id: int, milestone_number: int
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM github_milestones WHERE repo_id = ? AND number = ?",
+        (repo_id, milestone_number),
+    ).fetchone()
+
+
+def _require_milestone(
+    conn: sqlite3.Connection, repo_id: int, milestone_number: int
+) -> sqlite3.Row:
+    row = _find_milestone(conn, repo_id, milestone_number)
+    if row is None:
+        raise GitHubAPIError(404, "Not Found")
+    return row
+
+
+def _serialize_milestone_row(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    milestone_row: sqlite3.Row,
+) -> dict[str, Any]:
+    repo_id = int(repo_row["id"])
+    number = int(milestone_row["number"])
+    open_issues = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM github_issues "
+            "WHERE repo_id = ? AND milestone_number = ? AND state = 'open'",
+            (repo_id, number),
+        ).fetchone()[0]
+    )
+    closed_issues = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM github_issues "
+            "WHERE repo_id = ? AND milestone_number = ? AND state = 'closed'",
+            (repo_id, number),
+        ).fetchone()[0]
+    )
+    return serialize_milestone(
+        milestone_row,
+        repo_full_name=str(repo_row["full_name"]),
+        open_issues=open_issues,
+        closed_issues=closed_issues,
+    )
+
+
+def _parse_milestone_payload(payload: dict[str, Any]) -> int | None:
+    """Validate the optional ``milestone`` field of an issue create/update payload."""
+    if "milestone" not in payload:
+        return None
+    raw = payload["milestone"]
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Issue", "field": "milestone", "code": "invalid"}],
+        )
+    return int(raw)
+
+
 def _serialize_issue_row(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -329,7 +410,24 @@ def _serialize_issue_row(
             (issue_id,),
         ).fetchone()[0]
     )
-    return serialize_issue(row, repo_full_name=repo_full_name, labels=labels, comments_count=count)
+    milestone_obj: dict[str, Any] | None = None
+    row_keys = row.keys()
+    milestone_number = row["milestone_number"] if "milestone_number" in row_keys else None
+    if milestone_number is not None:
+        repo_row = conn.execute(
+            "SELECT * FROM github_repos WHERE id = ?", (int(row["repo_id"]),)
+        ).fetchone()
+        if repo_row is not None:
+            milestone_row = _find_milestone(conn, int(row["repo_id"]), int(milestone_number))
+            if milestone_row is not None:
+                milestone_obj = _serialize_milestone_row(conn, repo_row, milestone_row)
+    return serialize_issue(
+        row,
+        repo_full_name=repo_full_name,
+        labels=labels,
+        comments_count=count,
+        milestone=milestone_obj,
+    )
 
 
 def _serialize_pr_row(
@@ -543,13 +641,20 @@ def _create_issue_record(
     if "labels" in payload and payload["labels"] is not None:
         label_names = _extract_label_names(payload["labels"], resource="Issue")
     repo_id = int(repo_row["id"])
+    milestone_number = _parse_milestone_payload(payload)
+    if milestone_number is not None and _find_milestone(conn, repo_id, milestone_number) is None:
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Issue", "field": "milestone", "code": "invalid"}],
+        )
     number = _next_issue_or_pr_number(conn, repo_id)
     now = utc_now_iso()
     cursor = conn.execute(
         "INSERT INTO github_issues "
         "(repo_id, number, title, body, state, author, assignee, "
-        "created_at, updated_at, closed_at, closed_by, state_reason) "
-        "VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, NULL, NULL, NULL)",
+        "created_at, updated_at, closed_at, closed_by, state_reason, milestone_number) "
+        "VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, NULL, NULL, NULL, ?)",
         (
             repo_id,
             number,
@@ -559,6 +664,7 @@ def _create_issue_record(
             raw_assignee,
             now,
             now,
+            milestone_number,
         ),
     )
     issue_id = int(cursor.lastrowid or 0)
@@ -692,12 +798,39 @@ def _update_issue_record(
     if "labels" in payload:
         label_names = _extract_label_names(payload["labels"], resource="Issue")
 
+    row_keys = row.keys()
+    milestone_number: int | None = (
+        row["milestone_number"] if "milestone_number" in row_keys else None
+    )
+    if "milestone" in payload:
+        milestone_number = _parse_milestone_payload(payload)
+        if (
+            milestone_number is not None
+            and _find_milestone(conn, repo_id, milestone_number) is None
+        ):
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Issue", "field": "milestone", "code": "invalid"}],
+            )
+
     conn.execute(
         "UPDATE github_issues "
         "SET title = ?, body = ?, state = ?, assignee = ?, updated_at = ?, "
-        "closed_at = ?, closed_by = ?, state_reason = ? "
+        "closed_at = ?, closed_by = ?, state_reason = ?, milestone_number = ? "
         "WHERE id = ?",
-        (title, body, state, assignee, now, closed_at, closed_by, state_reason, issue_id),
+        (
+            title,
+            body,
+            state,
+            assignee,
+            now,
+            closed_at,
+            closed_by,
+            state_reason,
+            milestone_number,
+            issue_id,
+        ),
     )
 
     if label_names is not None:
@@ -751,6 +884,31 @@ def _create_issue_comment_record(
     )
 
 
+def _find_comment_row(
+    conn: sqlite3.Connection,
+    repo_id: int,
+    comment_id: int,
+) -> tuple[str, sqlite3.Row] | None:
+    """Find an issue-style comment on an issue or on a pull request."""
+    row = conn.execute(
+        "SELECT c.*, i.number AS issue_number FROM github_issue_comments c "
+        "JOIN github_issues i ON i.id = c.issue_id "
+        "WHERE c.id = ? AND i.repo_id = ?",
+        (comment_id, repo_id),
+    ).fetchone()
+    if row is not None:
+        return "issue", row
+    row = conn.execute(
+        "SELECT c.*, p.number AS issue_number FROM github_pr_issue_comments c "
+        "JOIN github_pull_requests p ON p.id = c.pr_id "
+        "WHERE c.id = ? AND p.repo_id = ?",
+        (comment_id, repo_id),
+    ).fetchone()
+    if row is not None:
+        return "pr", row
+    return None
+
+
 def _create_pr_issue_comment_record(
     conn: sqlite3.Connection,
     repo_row: sqlite3.Row,
@@ -777,6 +935,137 @@ def _create_pr_issue_comment_record(
         repo_full_name=str(repo_row["full_name"]),
         issue_number=int(pr_row["number"]),
     )
+
+
+def _validate_milestone_state(raw: Any) -> str:
+    if not isinstance(raw, str) or raw.lower() not in {"open", "closed"}:
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Milestone", "field": "state", "code": "invalid"}],
+        )
+    return raw.lower()
+
+
+def _create_milestone_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    actor: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    raw_title = payload.get("title")
+    if not isinstance(raw_title, str) or not raw_title.strip():
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Milestone", "field": "title", "code": "missing_field"}],
+        )
+    raw_description = payload.get("description")
+    if raw_description is not None and not isinstance(raw_description, str):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Milestone", "field": "description", "code": "invalid"}],
+        )
+    raw_due_on = payload.get("due_on")
+    if raw_due_on is not None and not isinstance(raw_due_on, str):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Milestone", "field": "due_on", "code": "invalid"}],
+        )
+    state = "open"
+    if "state" in payload and payload["state"] is not None:
+        state = _validate_milestone_state(payload["state"])
+    repo_id = int(repo_row["id"])
+    row = conn.execute(
+        "SELECT MAX(number) FROM github_milestones WHERE repo_id = ?", (repo_id,)
+    ).fetchone()
+    number = int(row[0] or 0) + 1
+    now = utc_now_iso()
+    cursor = conn.execute(
+        "INSERT INTO github_milestones "
+        "(repo_id, number, title, description, creator, state, due_on, "
+        "created_at, updated_at, closed_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            repo_id,
+            number,
+            raw_title.strip(),
+            raw_description if raw_description is not None else "",
+            actor,
+            state,
+            raw_due_on,
+            now,
+            now,
+            now if state == "closed" else None,
+        ),
+    )
+    milestone_row = conn.execute(
+        "SELECT * FROM github_milestones WHERE id = ?", (int(cursor.lastrowid or 0),)
+    ).fetchone()
+    return _serialize_milestone_row(conn, repo_row, milestone_row)
+
+
+def _update_milestone_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    milestone_number: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    repo_id = int(repo_row["id"])
+    row = _require_milestone(conn, repo_id, milestone_number)
+    title = str(row["title"])
+    if "title" in payload:
+        raw_title = payload["title"]
+        if not isinstance(raw_title, str) or not raw_title.strip():
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Milestone", "field": "title", "code": "invalid"}],
+            )
+        title = raw_title.strip()
+    description = str(row["description"])
+    if "description" in payload:
+        raw_description = payload["description"]
+        if raw_description is None:
+            description = ""
+        elif isinstance(raw_description, str):
+            description = raw_description
+        else:
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Milestone", "field": "description", "code": "invalid"}],
+            )
+    due_on = row["due_on"]
+    if "due_on" in payload:
+        raw_due_on = payload["due_on"]
+        if raw_due_on is not None and not isinstance(raw_due_on, str):
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Milestone", "field": "due_on", "code": "invalid"}],
+            )
+        due_on = raw_due_on
+    state = str(row["state"])
+    closed_at = row["closed_at"]
+    now = utc_now_iso()
+    if "state" in payload and payload["state"] is not None:
+        new_state = _validate_milestone_state(payload["state"])
+        if new_state != state:
+            state = new_state
+            closed_at = now if new_state == "closed" else None
+    conn.execute(
+        "UPDATE github_milestones "
+        "SET title = ?, description = ?, state = ?, due_on = ?, updated_at = ?, closed_at = ? "
+        "WHERE id = ?",
+        (title, description, state, due_on, now, closed_at, int(row["id"])),
+    )
+    updated = conn.execute(
+        "SELECT * FROM github_milestones WHERE id = ?", (int(row["id"]),)
+    ).fetchone()
+    return _serialize_milestone_row(conn, repo_row, updated)
 
 
 def _parse_int_query(raw: str, field: str) -> int:
@@ -1059,9 +1348,9 @@ def _mirror_comment_to_issue_if_exists(
         return
     issue_id = int(issue_row["id"])
     conn.execute(
-        "INSERT INTO github_issue_comments (issue_id, author, body, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (issue_id, actor, body, now, now),
+        "INSERT INTO github_issue_comments (id, issue_id, author, body, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (_next_comment_id(conn), issue_id, actor, body, now, now),
     )
     conn.execute("UPDATE github_issues SET updated_at = ? WHERE id = ?", (now, issue_id))
 
@@ -2068,21 +2357,10 @@ class GitHubTwin(BaseTwin):
                 comment_num = _parse_int_path(comment_id, error_status=404)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
-                row = conn.execute(
-                    "SELECT c.*, i.number AS issue_number FROM github_issue_comments c "
-                    "JOIN github_issues i ON i.id = c.issue_id "
-                    "WHERE c.id = ? AND i.repo_id = ?",
-                    (comment_num, int(repo_row["id"])),
-                ).fetchone()
-                if row is None:
-                    row = conn.execute(
-                        "SELECT c.*, p.number AS issue_number FROM github_pr_issue_comments c "
-                        "JOIN github_pull_requests p ON p.id = c.pr_id "
-                        "WHERE c.id = ? AND p.repo_id = ?",
-                        (comment_num, int(repo_row["id"])),
-                    ).fetchone()
-                if row is None:
+                found = _find_comment_row(conn, int(repo_row["id"]), comment_num)
+                if found is None:
                     raise GitHubAPIError(404, "Not Found")
+                row = found[1]
                 return _json_response(
                     serialize_comment(
                         row,
@@ -2090,6 +2368,221 @@ class GitHubTwin(BaseTwin):
                         issue_number=int(row["issue_number"]),
                     )
                 )
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.patch("/repos/{owner}/{repo}/issues/comments/{comment_id}")
+        async def update_issue_comment(
+            owner: str,
+            repo: str,
+            comment_id: str,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                comment_num = _parse_int_path(comment_id, error_status=404)
+                payload = await _parse_json_body(request)
+                body = _require_comment_body(payload)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                found = _find_comment_row(conn, int(repo_row["id"]), comment_num)
+                if found is None:
+                    raise GitHubAPIError(404, "Not Found")
+                table = (
+                    "github_issue_comments" if found[0] == "issue" else "github_pr_issue_comments"
+                )
+                now = utc_now_iso()
+                conn.execute(
+                    f"UPDATE {table} SET body = ?, updated_at = ? WHERE id = ?",
+                    (body, now, comment_num),
+                )
+                conn.commit()
+                updated = conn.execute(
+                    f"SELECT * FROM {table} WHERE id = ?", (comment_num,)
+                ).fetchone()
+                return _json_response(
+                    serialize_comment(
+                        updated,
+                        repo_full_name=str(repo_row["full_name"]),
+                        issue_number=int(found[1]["issue_number"]),
+                    )
+                )
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.delete("/repos/{owner}/{repo}/issues/comments/{comment_id}")
+        async def delete_issue_comment(
+            owner: str,
+            repo: str,
+            comment_id: str,
+            request: Request,
+        ) -> Response:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                comment_num = _parse_int_path(comment_id, error_status=404)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                found = _find_comment_row(conn, int(repo_row["id"]), comment_num)
+                if found is None:
+                    raise GitHubAPIError(404, "Not Found")
+                table = (
+                    "github_issue_comments" if found[0] == "issue" else "github_pr_issue_comments"
+                )
+                conn.execute(f"DELETE FROM {table} WHERE id = ?", (comment_num,))
+                conn.commit()
+                return Response(status_code=204, headers=github_headers())
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.get("/repos/{owner}/{repo}/milestones")
+        async def list_milestones(
+            owner: str,
+            repo: str,
+            request: Request,
+            state: str = "open",
+            sort: str = "due_on",
+            direction: str = "asc",
+            page: str = "1",
+            per_page: str = "30",
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                page_num, per_page_num = _validate_pagination(
+                    _parse_int_query(page, "page"),
+                    _parse_int_query(per_page, "per_page"),
+                )
+                state_filter = state.lower()
+                if state_filter not in {"open", "closed", "all"}:
+                    raise GitHubAPIError(422, "Validation Failed: invalid state filter.")
+                sort_key = sort.lower()
+                if sort_key not in {"due_on", "completeness"}:
+                    raise GitHubAPIError(422, "Validation Failed: invalid sort parameter.")
+                dir_key = direction.lower()
+                if dir_key not in {"asc", "desc"}:
+                    raise GitHubAPIError(422, "Validation Failed: invalid direction parameter.")
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                repo_id = int(repo_row["id"])
+                clauses = ["repo_id = ?"]
+                values: list[Any] = [repo_id]
+                if state_filter != "all":
+                    clauses.append("state = ?")
+                    values.append(state_filter)
+                rows = conn.execute(
+                    f"SELECT * FROM github_milestones WHERE {' AND '.join(clauses)} "
+                    "ORDER BY number ASC",
+                    values,
+                ).fetchall()
+                items = [_serialize_milestone_row(conn, repo_row, r) for r in rows]
+                reverse = dir_key == "desc"
+                if sort_key == "completeness":
+                    items.sort(
+                        key=lambda m: (
+                            int(m["closed_issues"]) + int(m["open_issues"]),
+                            int(m["number"]),
+                        ),
+                        reverse=reverse,
+                    )
+                else:
+                    dated = [m for m in items if m["due_on"] is not None]
+                    undated = [m for m in items if m["due_on"] is None]
+                    dated.sort(key=lambda m: (str(m["due_on"]), int(m["number"])), reverse=reverse)
+                    undated.sort(key=lambda m: int(m["number"]), reverse=reverse)
+                    items = [*dated, *undated]
+                total = len(items)
+                start = (page_num - 1) * per_page_num
+                page_items = items[start : start + per_page_num]
+                link = build_link_header(
+                    str(request.url).split("?", 1)[0],
+                    {"state": state_filter, "sort": sort_key, "direction": dir_key},
+                    page=page_num,
+                    per_page=per_page_num,
+                    total_count=total,
+                )
+                return _json_response(page_items, link=link)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.post("/repos/{owner}/{repo}/milestones")
+        async def create_milestone(owner: str, repo: str, request: Request) -> JSONResponse:
+            try:
+                actor = resolve_github_actor(request.headers.get("authorization"), required=True)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                milestone_obj = _create_milestone_record(conn, repo_row, actor, payload)
+                conn.commit()
+                return _json_response(milestone_obj, status_code=201)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.get("/repos/{owner}/{repo}/milestones/{milestone_number}")
+        async def get_milestone(
+            owner: str,
+            repo: str,
+            milestone_number: str,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                number = _parse_int_path(milestone_number, error_status=404)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                milestone_row = _require_milestone(conn, int(repo_row["id"]), number)
+                return _json_response(_serialize_milestone_row(conn, repo_row, milestone_row))
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.patch("/repos/{owner}/{repo}/milestones/{milestone_number}")
+        async def update_milestone(
+            owner: str,
+            repo: str,
+            milestone_number: str,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                number = _parse_int_path(milestone_number, error_status=404)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                milestone_obj = _update_milestone_record(conn, repo_row, number, payload)
+                conn.commit()
+                return _json_response(milestone_obj)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.delete("/repos/{owner}/{repo}/milestones/{milestone_number}")
+        async def delete_milestone(
+            owner: str,
+            repo: str,
+            milestone_number: str,
+            request: Request,
+        ) -> Response:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                number = _parse_int_path(milestone_number, error_status=404)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                repo_id = int(repo_row["id"])
+                _require_milestone(conn, repo_id, number)
+                conn.execute(
+                    "UPDATE github_issues SET milestone_number = NULL "
+                    "WHERE repo_id = ? AND milestone_number = ?",
+                    (repo_id, number),
+                )
+                conn.execute(
+                    "DELETE FROM github_milestones WHERE repo_id = ? AND number = ?",
+                    (repo_id, number),
+                )
+                conn.commit()
+                return Response(status_code=204, headers=github_headers())
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
