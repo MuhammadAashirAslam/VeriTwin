@@ -1,0 +1,115 @@
+name: Issue Assign Bot
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: assign-issue-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  assign:
+    name: Handle /assign and /unassign commands
+    if: >-
+      github.event.issue.pull_request == null &&
+      github.event.comment.user.type != 'Bot' &&
+      (contains(github.event.comment.body, '/assign') ||
+       contains(github.event.comment.body, '/unassign'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Process assign command
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.issue.number;
+            const commenter = context.payload.comment.user.login;
+            const comment_id = context.payload.comment.id;
+            const firstLine = (context.payload.comment.body || "").trim().split(/\r?\n/, 1)[0].trim();
+            const match = /^\/(assign|unassign)$/i.exec(firstLine);
+            if (!match) {
+              core.info(`Ignoring comment that is not a standalone command: ${firstLine}`);
+              return;
+            }
+
+            const command = match[1].toLowerCase();
+            // Refetch live issue state so concurrent claims do not race.
+            const { data: issue } = await github.rest.issues.get({
+              owner,
+              repo,
+              issue_number,
+            });
+            const assignees = (issue.assignees || []).map((a) => a.login);
+
+            const react = async (content) => {
+              await github.rest.reactions.createForIssueComment({
+                owner,
+                repo,
+                comment_id,
+                content,
+              });
+            };
+
+            const reply = async (body) => {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            };
+
+            if (command === "assign") {
+              if (issue.state !== "open") {
+                await reply(`@${commenter} this issue is closed, so it cannot be assigned.`);
+                return;
+              }
+              if (assignees.includes(commenter)) {
+                await react("+1");
+                await reply(`@${commenter} this issue is already assigned to you.`);
+                return;
+              }
+              if (assignees.length > 0) {
+                const owners = assignees.map((login) => `@${login}`).join(", ");
+                await reply(
+                  `@${commenter} this issue is already assigned to ${owners}. Please pick another open issue.`
+                );
+                return;
+              }
+
+              await github.rest.issues.addAssignees({
+                owner,
+                repo,
+                issue_number,
+                assignees: [commenter],
+              });
+              await react("rocket");
+              await reply(
+                [
+                  `Assigned to @${commenter}. Thanks for jumping in!`,
+                  "",
+                  `Please review [CONTRIBUTING.md](https://github.com/${owner}/${repo}/blob/main/CONTRIBUTING.md) before opening your PR and run \`uv run ruff check .\`, \`uv run ruff format --check .\`, \`uv run pyright\`, and \`uv run pytest\`.`,
+                  "",
+                  "If you no longer plan to work on this issue, comment `/unassign` so someone else can pick it up.",
+                ].join("\n")
+              );
+              return;
+            }
+
+            if (!assignees.includes(commenter)) {
+              await reply(`@${commenter} you are not currently assigned to this issue.`);
+              return;
+            }
+            await github.rest.issues.removeAssignees({
+              owner,
+              repo,
+              issue_number,
+              assignees: [commenter],
+            });
+            await react("+1");
+            await reply(`Unassigned @${commenter}. This issue is open for someone else to claim with \`/assign\`.`);

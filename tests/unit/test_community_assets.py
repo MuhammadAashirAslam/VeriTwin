@@ -128,6 +128,45 @@ def test_pr_triage_workflow_is_fork_safe_yaml() -> None:
     assert "github.rest.pulls.listFiles" in raw
 
 
+def test_assign_and_welcome_workflows_are_fork_safe_yaml() -> None:
+    assign_path = REPO_ROOT / ".github" / "workflows" / "assign.yml"
+    assert assign_path.is_file()
+    assign_raw = assign_path.read_text(encoding="utf-8")
+    assert "actions/checkout" not in assign_raw, "assign.yml must NEVER invoke actions/checkout!"
+    assign_data = _load_yaml(assign_path)
+    assign_triggers = _workflow_triggers(assign_data)
+    assert assign_triggers.get("issue_comment", {}).get("types") == ["created"]
+    assert assign_data.get("permissions") == {"issues": "write", "contents": "read"}
+    for snippet in (
+        "github.event.issue.pull_request == null",
+        "addAssignees",
+        "removeAssignees",
+        "CONTRIBUTING.md",
+        "/assign",
+        "/unassign",
+    ):
+        assert snippet in assign_raw, f"Missing {snippet!r} in assign.yml"
+
+    welcome_path = REPO_ROOT / ".github" / "workflows" / "welcome-first-pr.yml"
+    assert welcome_path.is_file()
+    welcome_raw = welcome_path.read_text(encoding="utf-8")
+    assert "actions/checkout" not in welcome_raw, (
+        "welcome-first-pr.yml must NEVER invoke actions/checkout!"
+    )
+    welcome_data = _load_yaml(welcome_path)
+    welcome_triggers = _workflow_triggers(welcome_data)
+    assert welcome_triggers.get("pull_request_target", {}).get("types") == ["opened"]
+    assert welcome_data.get("permissions") == {"pull-requests": "write", "contents": "read"}
+    for snippet in (
+        "<!-- veritwin-first-pr-welcome -->",
+        "search.issuesAndPullRequests",
+        "CONTRIBUTING.md",
+        "/assign",
+        "star",
+    ):
+        assert snippet in welcome_raw, f"Missing {snippet!r} in welcome-first-pr.yml"
+
+
 def test_release_workflow_valid_yaml_and_stages() -> None:
     workflow_path = REPO_ROOT / ".github" / "workflows" / "release.yml"
     assert workflow_path.is_file()
