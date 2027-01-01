@@ -130,8 +130,21 @@ print(issue["title"], comment["id"])
 
 Supported GitHub routes under `/github`: `/user/repos`, `/users/{owner}/repos`,
 `/repos/{owner}/{repo}`, labels, issues, issue comments, pull requests,
-`/pulls/{pull_number}/merge`, `/pulls/{pull_number}/comments`, and
-`/pulls/{pull_number}/reviews` (plus `/{review_id}` and `/{review_id}/dismissals`).
+`/pulls/{pull_number}/merge`, `/pulls/{pull_number}/comments`,
+`/pulls/{pull_number}/reviews` (plus `/{review_id}` and `/{review_id}/dismissals`), and
+`/graphql`.
+
+`POST /github/graphql` needs a token and shares its tables and node ids with REST.
+It supports:
+
+- Queries: `viewer` and `repository(owner, name)` with `issue`, `pullRequest`,
+  `issueOrPullRequest`, `issues`, `pullRequests`, `labels`, `ref`, and
+  `defaultBranchRef`. Lists are paged with `first`/`after` or `last`/`before`.
+- Mutations: `addComment` and `createCommitOnBranch`. Read `expectedHeadOid` from
+  `defaultBranchRef { target { oid } }`; a stale one is refused with `STALE_DATA`.
+
+Variables, aliases, fragments, `@include`, and `@skip` work. Introspection
+(`__schema`, `__type`) does not.
 
 ## Dual-Era MCP Endpoints
 

@@ -11,12 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - GitHub twin: `GET /pulls/{pull_number}/reviews/{review_id}` and
   `PUT /pulls/{pull_number}/reviews/{review_id}/dismissals`.
+- `POST /github/graphql`: `viewer` and `repository` queries plus the `addComment`
+  and `createCommitOnBranch` mutations, on the same tables and node ids as REST.
 
 ### Changed
 
 - GitHub twin: inline `comments` sent with a review are validated, stored, and
   returned by `GET /pulls/{pull_number}/comments`. That list no longer includes
   review bodies, which matches GitHub.
+- The head and base `sha` of a GitHub pull request now change when files on that
+  branch change, so they can be used as `expectedHeadOid`.
 
 ## [0.1.0] - 2026-12-30
 

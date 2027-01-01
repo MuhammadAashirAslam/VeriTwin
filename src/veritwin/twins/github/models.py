@@ -146,6 +146,14 @@ def _branch_sha(repo_full_name: str, branch: str) -> str:
     return hashlib.sha1(f"ref {repo_full_name}:{branch}".encode()).hexdigest()
 
 
+def branch_head_sha(repo_full_name: str, branch: str, files: list[tuple[str, str]]) -> str:
+    """Return a commit id for a branch that changes with the (path, sha) pairs on it."""
+    if not files:
+        return _branch_sha(repo_full_name, branch)
+    listing = "".join(f"\0{path}\0{sha}" for path, sha in files)
+    return hashlib.sha1(f"ref {repo_full_name}:{branch}{listing}".encode()).hexdigest()
+
+
 def _reactions_obj(url: str) -> dict[str, Any]:
     return {
         "url": url,
@@ -186,6 +194,11 @@ def _user_obj(login: str) -> dict[str, Any]:
         "user_view_type": "public",
         "site_admin": False,
     }
+
+
+def serialize_user(login: str) -> dict[str, Any]:
+    """Return the GitHub REST Simple User JSON for a login."""
+    return _user_obj(login)
 
 
 def _build_repo_payload(
@@ -534,6 +547,8 @@ def serialize_pull_request(
     labels: list[dict[str, Any]] | None = None,
     comments_count: int = 0,
     review_comments_count: int = 0,
+    head_sha: str | None = None,
+    base_sha: str | None = None,
 ) -> dict[str, Any]:
     """Convert a github_pull_requests row to GitHub REST Pull Request JSON."""
     pr_id = int(row["id"])
@@ -571,8 +586,8 @@ def serialize_pull_request(
     pr_url = f"{repo_api}/pulls/{number}"
     issue_url = f"{repo_api}/issues/{number}"
     html_url = f"https://github.com/{repo_full_name}/pull/{number}"
-    head_sha = _branch_sha(repo_full_name, head_ref)
-    base_sha = _branch_sha(repo_full_name, base_ref)
+    head_sha = head_sha or _branch_sha(repo_full_name, head_ref)
+    base_sha = base_sha or _branch_sha(repo_full_name, base_ref)
     comments_url = f"{issue_url}/comments"
     review_comments_url = f"{pr_url}/comments"
     review_comment_url = f"{repo_api}/pulls/comments{{/number}}"

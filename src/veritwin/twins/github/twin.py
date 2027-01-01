@@ -19,6 +19,7 @@ from veritwin.twins.github.models import (
     DEFAULT_ACTOR,
     GITHUB_DOCS_URL,
     GitHubAPIError,
+    branch_head_sha,
     build_link_header,
     compute_blob_sha,
     github_headers,
@@ -312,6 +313,29 @@ def _next_comment_id(conn: sqlite3.Connection) -> int:
     return next_id
 
 
+def _comment_rows(conn: sqlite3.Connection, repo_id: int, number: int) -> list[sqlite3.Row]:
+    """Return the comments of an issue, or of the pull request with that number."""
+    issue_row = _find_issue(conn, repo_id, number)
+    if issue_row is not None:
+        return conn.execute(
+            "SELECT * FROM github_issue_comments WHERE issue_id = ? ORDER BY id ASC",
+            (int(issue_row["id"]),),
+        ).fetchall()
+    return conn.execute(
+        "SELECT * FROM github_pr_issue_comments WHERE pr_id = ? ORDER BY id ASC",
+        (int(_require_pr(conn, repo_id, number)["id"]),),
+    ).fetchall()
+
+
+def _branch_head_sha(conn: sqlite3.Connection, repo_row: sqlite3.Row, branch: str) -> str:
+    rows = conn.execute(
+        "SELECT path, sha FROM github_repo_files WHERE repo_id = ? AND branch = ? ORDER BY path",
+        (int(repo_row["id"]), branch),
+    ).fetchall()
+    files = [(str(row["path"]), str(row["sha"])) for row in rows]
+    return branch_head_sha(str(repo_row["full_name"]), branch, files)
+
+
 def _pr_issue_comments_count(conn: sqlite3.Connection, pr_id: int) -> int:
     return int(
         conn.execute(
@@ -462,6 +486,8 @@ def _serialize_pr_row(
         labels=_fetch_pr_labels(conn, pr_id, repo_full_name=repo_full_name),
         comments_count=comments_count,
         review_comments_count=review_comments_count,
+        head_sha=_branch_head_sha(conn, repo_row, str(pr_row["head_branch"])),
+        base_sha=_branch_head_sha(conn, repo_row, str(pr_row["base_branch"])),
     )
 
 
@@ -936,6 +962,23 @@ def _create_pr_issue_comment_record(
         repo_full_name=str(repo_row["full_name"]),
         issue_number=int(pr_row["number"]),
     )
+
+
+def _add_comment_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    number: int,
+    actor: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Comment on an issue, or on the pull request with that number."""
+    repo_id = int(repo_row["id"])
+    if _find_issue(conn, repo_id, number) is not None:
+        return _create_issue_comment_record(conn, repo_row, number, actor, payload)
+    pr_row = _find_pr(conn, repo_id, number)
+    if pr_row is None:
+        raise GitHubAPIError(404, "Not Found")
+    return _create_pr_issue_comment_record(conn, repo_row, pr_row, actor, payload)
 
 
 def _validate_milestone_state(raw: Any) -> str:
@@ -2080,7 +2123,14 @@ class GitHubTwin(BaseTwin):
             )
 
     def build_router(self, get_conn: Callable[[], sqlite3.Connection]) -> APIRouter:
+        # graphql.py builds on the helpers above, so it can only be imported from here.
+        from veritwin.twins.github import graphql
+
         router = APIRouter(tags=["github"])
+
+        @router.post("/graphql")
+        async def graphql_endpoint(request: Request) -> JSONResponse:
+            return await graphql.handle(request, get_conn)
 
         @router.post("/user/repos")
         async def create_user_repo(request: Request) -> JSONResponse:
@@ -2942,21 +2992,7 @@ class GitHubTwin(BaseTwin):
                 )
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
-                repo_id = int(repo_row["id"])
-                issue_row = _find_issue(conn, repo_id, issue_num)
-                if issue_row is None:
-                    pr_row = _find_pr(conn, repo_id, issue_num)
-                    if pr_row is None:
-                        raise GitHubAPIError(404, "Not Found")
-                    rows = conn.execute(
-                        "SELECT * FROM github_pr_issue_comments WHERE pr_id = ? ORDER BY id ASC",
-                        (int(pr_row["id"]),),
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        "SELECT * FROM github_issue_comments WHERE issue_id = ? ORDER BY id ASC",
-                        (int(issue_row["id"]),),
-                    ).fetchall()
+                rows = _comment_rows(conn, int(repo_row["id"]), issue_num)
                 total = len(rows)
                 start = (page_num - 1) * per_page_num
                 page_rows = rows[start : start + per_page_num]
@@ -2991,19 +3027,7 @@ class GitHubTwin(BaseTwin):
                 payload = await _parse_json_body(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
-                repo_id = int(repo_row["id"])
-                if _find_issue(conn, repo_id, issue_num) is None:
-                    pr_row = _find_pr(conn, repo_id, issue_num)
-                    if pr_row is None:
-                        raise GitHubAPIError(404, "Not Found")
-                    comment_obj = _create_pr_issue_comment_record(
-                        conn, repo_row, pr_row, actor, payload
-                    )
-                    conn.commit()
-                    return _json_response(comment_obj, status_code=201)
-                comment_obj = _create_issue_comment_record(
-                    conn, repo_row, issue_num, actor, payload
-                )
+                comment_obj = _add_comment_record(conn, repo_row, issue_num, actor, payload)
                 conn.commit()
                 return _json_response(comment_obj, status_code=201)
             except GitHubAPIError as exc:
