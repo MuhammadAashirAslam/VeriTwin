@@ -23,6 +23,7 @@ from veritwin.twins.github.models import (
     compute_blob_sha,
     format_pr_comment_body,
     github_headers,
+    issue_assignee_logins,
     normalize_repo_path,
     resolve_github_actor,
     serialize_comment,
@@ -57,6 +58,15 @@ def _ensure_github_issue_columns(conn: sqlite3.Connection) -> None:
         altered = True
     if "state_reason" not in existing_cols:
         conn.execute("ALTER TABLE github_issues ADD COLUMN state_reason TEXT")
+        altered = True
+    if "assignees_json" not in existing_cols:
+        conn.execute("ALTER TABLE github_issues ADD COLUMN assignees_json TEXT")
+        altered = True
+    if "locked" not in existing_cols:
+        conn.execute("ALTER TABLE github_issues ADD COLUMN locked INTEGER NOT NULL DEFAULT 0")
+        altered = True
+    if "active_lock_reason" not in existing_cols:
+        conn.execute("ALTER TABLE github_issues ADD COLUMN active_lock_reason TEXT")
         altered = True
     if altered:
         conn.commit()
@@ -510,6 +520,32 @@ def _extract_label_names(raw_labels: Any, *, resource: str = "Issue") -> list[st
     return names
 
 
+def _issue_assignee_names(payload: dict[str, Any], default: list[str]) -> list[str]:
+    raw_assignee = payload.get("assignee")
+    if raw_assignee is not None and not isinstance(raw_assignee, str):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Issue", "field": "assignee", "code": "invalid"}],
+        )
+    if "assignees" in payload:
+        raw_names = payload["assignees"]
+        if not isinstance(raw_names, list) or any(
+            not isinstance(name, str) or not name.strip() for name in raw_names
+        ):
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Issue", "field": "assignees", "code": "invalid"}],
+            )
+        return list(dict.fromkeys(str(name).strip() for name in raw_names))
+    if "assignee" in payload:
+        return (
+            [raw_assignee.strip()] if isinstance(raw_assignee, str) and raw_assignee.strip() else []
+        )
+    return default
+
+
 def _create_issue_record(
     conn: sqlite3.Connection,
     repo_row: sqlite3.Row,
@@ -532,13 +568,7 @@ def _create_issue_record(
             "Validation Failed",
             errors=[{"resource": "Issue", "field": "body", "code": "invalid"}],
         )
-    raw_assignee = payload.get("assignee")
-    if raw_assignee is not None and not isinstance(raw_assignee, str):
-        raise GitHubAPIError(
-            422,
-            "Validation Failed",
-            errors=[{"resource": "Issue", "field": "assignee", "code": "invalid"}],
-        )
+    assignees = _issue_assignee_names(payload, [])
     label_names: list[str] | None = None
     if "labels" in payload and payload["labels"] is not None:
         label_names = _extract_label_names(payload["labels"], resource="Issue")
@@ -547,16 +577,17 @@ def _create_issue_record(
     now = utc_now_iso()
     cursor = conn.execute(
         "INSERT INTO github_issues "
-        "(repo_id, number, title, body, state, author, assignee, "
+        "(repo_id, number, title, body, state, author, assignee, assignees_json, "
         "created_at, updated_at, closed_at, closed_by, state_reason) "
-        "VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, NULL, NULL, NULL)",
+        "VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, NULL, NULL, NULL)",
         (
             repo_id,
             number,
             raw_title.strip(),
             raw_body if raw_body is not None else "",
             actor,
-            raw_assignee,
+            assignees[0] if assignees else None,
+            json.dumps(assignees),
             now,
             now,
         ),
@@ -612,20 +643,7 @@ def _update_issue_record(
     else:
         body = str(row["body"])
 
-    if "assignee" in payload:
-        raw_assignee = payload["assignee"]
-        if raw_assignee is None:
-            assignee: str | None = None
-        elif isinstance(raw_assignee, str):
-            assignee = raw_assignee.strip() or None
-        else:
-            raise GitHubAPIError(
-                422,
-                "Validation Failed",
-                errors=[{"resource": "Issue", "field": "assignee", "code": "invalid"}],
-            )
-    else:
-        assignee = row["assignee"]
+    assignees = _issue_assignee_names(payload, issue_assignee_logins(row))
 
     payload_reason: str | None = None
     if "state_reason" in payload:
@@ -694,10 +712,21 @@ def _update_issue_record(
 
     conn.execute(
         "UPDATE github_issues "
-        "SET title = ?, body = ?, state = ?, assignee = ?, updated_at = ?, "
+        "SET title = ?, body = ?, state = ?, assignee = ?, assignees_json = ?, updated_at = ?, "
         "closed_at = ?, closed_by = ?, state_reason = ? "
         "WHERE id = ?",
-        (title, body, state, assignee, now, closed_at, closed_by, state_reason, issue_id),
+        (
+            title,
+            body,
+            state,
+            assignees[0] if assignees else None,
+            json.dumps(assignees),
+            now,
+            closed_at,
+            closed_by,
+            state_reason,
+            issue_id,
+        ),
     )
 
     if label_names is not None:
@@ -2147,6 +2176,57 @@ class GitHubTwin(BaseTwin):
                 issue_obj = _update_issue_record(conn, repo_row, issue_num, payload, actor=actor)
                 conn.commit()
                 return _json_response(issue_obj, link=_ISSUE_UPDATE_DEPRECATION_LINK)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.put("/repos/{owner}/{repo}/issues/{issue_number}/lock")
+        async def lock_issue(
+            owner: str, repo: str, issue_number: str, request: Request
+        ) -> Response:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                issue_num = _parse_int_path(issue_number, error_status=404)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                issue_row = _require_issue(conn, int(repo_row["id"]), issue_num)
+                reason = payload.get("lock_reason")
+                if "lock_reason" in payload and (
+                    not isinstance(reason, str)
+                    or reason not in {"off-topic", "too heated", "resolved", "spam"}
+                ):
+                    raise GitHubAPIError(
+                        422,
+                        "Validation Failed",
+                        errors=[{"resource": "Issue", "field": "lock_reason", "code": "invalid"}],
+                    )
+                conn.execute(
+                    "UPDATE github_issues SET locked = 1, active_lock_reason = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (reason, utc_now_iso(), int(issue_row["id"])),
+                )
+                conn.commit()
+                return Response(status_code=204, headers=github_headers())
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.delete("/repos/{owner}/{repo}/issues/{issue_number}/lock")
+        async def unlock_issue(
+            owner: str, repo: str, issue_number: str, request: Request
+        ) -> Response:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                issue_num = _parse_int_path(issue_number, error_status=404)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                issue_row = _require_issue(conn, int(repo_row["id"]), issue_num)
+                conn.execute(
+                    "UPDATE github_issues SET locked = 0, active_lock_reason = NULL, "
+                    "updated_at = ? WHERE id = ?",
+                    (utc_now_iso(), int(issue_row["id"])),
+                )
+                conn.commit()
+                return Response(status_code=204, headers=github_headers())
             except GitHubAPIError as exc:
                 return _error_response(exc)
 

@@ -94,6 +94,11 @@ comment = httpx.post(
 print(issue["title"], comment["id"])
 ```
 
+Issues support an ordered `assignees` list on create and update (the singular
+`assignee` remains the first assignee for compatibility). Lock or unlock an
+issue with an authenticated `PUT` or `DELETE` to
+`/github/repos/{owner}/{repo}/issues/{issue_number}/lock`.
+
 ### Dual-Era MCP & `stdio` Config
 
 Every twin's tools operate on the exact same SQLite tables across all three transports:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import math
 import re
 import sqlite3
@@ -376,6 +377,15 @@ def serialize_comment(
     }
 
 
+def issue_assignee_logins(row: sqlite3.Row) -> list[str]:
+    """Read the ordered assignees, including legacy rows with only a single login."""
+    row_keys = row.keys()
+    if "assignees_json" in row_keys and row["assignees_json"] is not None:
+        return list(json.loads(row["assignees_json"]))
+    legacy = row["assignee"]
+    return [str(legacy)] if legacy is not None else []
+
+
 def serialize_issue(
     row: sqlite3.Row,
     *,
@@ -388,8 +398,8 @@ def serialize_issue(
     issue_id = int(row["id"])
     number = int(row["number"])
     state = str(row["state"])
-    assignee = row["assignee"]
-    assignee_obj = _user_obj(str(assignee)) if assignee is not None else None
+    assignees = [_user_obj(login) for login in issue_assignee_logins(row)]
+    assignee_obj = assignees[0] if assignees else None
     repo_url = f"https://api.github.com/repos/{repo_full_name}"
     issue_url = f"{repo_url}/issues/{number}"
     row_keys = row.keys()
@@ -415,10 +425,12 @@ def serialize_issue(
         "user": _user_obj(str(row["author"])),
         "labels": labels,
         "assignee": assignee_obj,
-        "assignees": [assignee_obj] if assignee_obj is not None else [],
+        "assignees": assignees,
         "milestone": None,
-        "locked": False,
-        "active_lock_reason": None,
+        "locked": bool(row["locked"]) if "locked" in row_keys else False,
+        "active_lock_reason": row["active_lock_reason"]
+        if "active_lock_reason" in row_keys
+        else None,
         "comments": comments_count,
         "author_association": "OWNER",
         "created_at": str(row["created_at"]),
