@@ -114,7 +114,10 @@ async def test_resend_rest_and_mcp_share_sqlite_state() -> None:
             contacts = contacts_resp.json()["data"]
             assert len(contacts) == 2
 
-            emails_resp = await client.get("/resend/emails")
+            emails_resp = await client.get(
+                "/resend/emails",
+                headers={"Authorization": "Bearer re_veritwin_local"},
+            )
             assert emails_resp.status_code == 200
             emails_rest = emails_resp.json()["data"]
             assert len(emails_rest) == 1
@@ -141,7 +144,12 @@ async def test_resend_rest_and_mcp_share_sqlite_state() -> None:
             )
             conn.commit()
 
-            emails_after_rest = (await client.get("/resend/emails")).json()["data"]
+            emails_after_rest = (
+                await client.get(
+                    "/resend/emails",
+                    headers={"Authorization": "Bearer re_veritwin_local"},
+                )
+            ).json()["data"]
             emails_after_mcp = (await tools["resend_list_emails"].handler(conn, {}))["data"]
             assert len(emails_after_rest) == 2
             assert emails_after_mcp == emails_after_rest

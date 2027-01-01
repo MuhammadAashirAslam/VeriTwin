@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS resend_emails (
     status TEXT NOT NULL DEFAULT 'sent',
     domain_id TEXT REFERENCES resend_domains (id) ON DELETE SET NULL,
     created_at TEXT NOT NULL,
-    last_event TEXT NOT NULL DEFAULT 'sent'
+    last_event TEXT NOT NULL DEFAULT 'sent',
+    scheduled_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_resend_emails_domain

@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from veritwin.core.contracts import BaseTwin, MCPToolSpec, TwinMeta
 from veritwin.twins.resend.models import (
+    generate_resend_id,
     hash_api_key,
     serialize_audience,
     serialize_contact,
@@ -78,6 +80,218 @@ def _list_contacts(conn: sqlite3.Connection, audience_id: str | None = None) -> 
 def _list_emails(conn: sqlite3.Connection) -> dict[str, Any]:
     rows = conn.execute("SELECT * FROM resend_emails ORDER BY created_at DESC, id ASC").fetchall()
     return {"object": "list", "data": [serialize_email(row) for row in rows]}
+
+
+def _error_response(status_code: int, name: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={"statusCode": status_code, "name": name, "message": message},
+    )
+
+
+def _authorize_email_request(request: Request, conn: sqlite3.Connection) -> JSONResponse | None:
+    authorization = request.headers.get("authorization")
+    if not authorization:
+        return _error_response(401, "missing_api_key", "API key is required.")
+
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.startswith("re_"):
+        return _error_response(401, "invalid_api_key", "Invalid API key.")
+
+    row = conn.execute(
+        "SELECT id FROM resend_api_keys WHERE key_hash = ?",
+        (hash_api_key(token),),
+    ).fetchone()
+    if row is None:
+        return _error_response(401, "invalid_api_key", "Invalid API key.")
+    return None
+
+
+def _valid_email(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+", value) is not None
+    )
+
+
+def _normalize_email_payload(payload: Any) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    if not isinstance(payload, dict):
+        return None, _error_response(422, "validation_error", "Email request must be an object.")
+
+    sender = payload.get("from")
+    recipients = payload.get("to")
+    if not _valid_email(sender):
+        return None, _error_response(422, "validation_error", "A valid from address is required.")
+    if isinstance(recipients, str):
+        recipients = [recipients]
+    if (
+        not isinstance(recipients, list)
+        or not recipients
+        or any(not _valid_email(recipient) for recipient in recipients)
+    ):
+        return None, _error_response(422, "validation_error", "A valid to address is required.")
+
+    subject = payload.get("subject")
+    if not isinstance(subject, str) or not subject.strip():
+        return None, _error_response(422, "validation_error", "A subject is required.")
+    html = payload.get("html")
+    text = payload.get("text")
+    if not ((isinstance(html, str) and html) or (isinstance(text, str) and text)):
+        return None, _error_response(
+            422,
+            "validation_error",
+            "At least one of html or text is required.",
+        )
+
+    for field in ("cc", "bcc", "reply_to"):
+        value = payload.get(field, [])
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, list) or any(not _valid_email(item) for item in value):
+            return None, _error_response(422, "validation_error", f"Invalid {field} addresses.")
+        payload[field] = value
+
+    scheduled_at = payload.get("scheduled_at")
+    status = "sent"
+    if scheduled_at is not None:
+        if not isinstance(scheduled_at, str):
+            return None, _error_response(422, "validation_error", "scheduled_at must be a date.")
+        try:
+            scheduled_time = datetime.fromisoformat(scheduled_at.replace("Z", "+00:00"))
+        except ValueError:
+            return None, _error_response(422, "validation_error", "scheduled_at must be a date.")
+        if scheduled_time.tzinfo is None or scheduled_time <= datetime.now(UTC):
+            return None, _error_response(
+                422,
+                "validation_error",
+                "scheduled_at must be a future date with a timezone.",
+            )
+        status = "scheduled"
+
+    normalized = {
+        "from": sender,
+        "to": recipients,
+        "cc": payload.get("cc", []),
+        "bcc": payload.get("bcc", []),
+        "reply_to": payload.get("reply_to", []),
+        "subject": subject,
+        "html": html,
+        "text": text,
+        "tags": payload.get("tags", []),
+        "headers": payload.get("headers", {}),
+        "scheduled_at": scheduled_at,
+        "status": status,
+    }
+    if not isinstance(normalized["tags"], list) or not isinstance(normalized["headers"], dict):
+        return None, _error_response(422, "validation_error", "Invalid tags or headers.")
+    return normalized, None
+
+
+def _request_hash(payload: dict[str, Any]) -> str:
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hash_api_key(encoded.decode("utf-8"))
+
+
+def _lookup_idempotency(
+    conn: sqlite3.Connection,
+    key: str | None,
+    method: str,
+    path: str,
+    payload: dict[str, Any],
+) -> JSONResponse | None:
+    if not key:
+        return None
+    row = conn.execute(
+        "SELECT method, path, request_hash, status_code, response_json, created_at "
+        "FROM resend_idempotency_keys WHERE idempotency_key = ?",
+        (key,),
+    ).fetchone()
+    if row is None:
+        return None
+
+    try:
+        created_at = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
+    except ValueError:
+        created_at = datetime.min.replace(tzinfo=UTC)
+    if datetime.now(UTC) - created_at > timedelta(hours=24):
+        conn.execute("DELETE FROM resend_idempotency_keys WHERE idempotency_key = ?", (key,))
+        conn.commit()
+        return None
+
+    if (
+        str(row["method"]).upper() != method.upper()
+        or str(row["path"]) != path
+        or str(row["request_hash"]) != _request_hash(payload)
+    ):
+        return _error_response(
+            409,
+            "invalid_idempotent_request",
+            "This Idempotency-Key was already used with a different request.",
+        )
+    return JSONResponse(
+        status_code=int(row["status_code"]),
+        content=json.loads(str(row["response_json"])),
+    )
+
+
+def _store_idempotency(
+    conn: sqlite3.Connection,
+    key: str | None,
+    method: str,
+    path: str,
+    payload: dict[str, Any],
+    response: dict[str, Any],
+    status_code: int = 200,
+) -> None:
+    if not key:
+        return
+    conn.execute(
+        "INSERT OR REPLACE INTO resend_idempotency_keys "
+        "(idempotency_key, method, path, request_hash, status_code, response_json, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            key,
+            method.upper(),
+            path,
+            _request_hash(payload),
+            status_code,
+            json.dumps(response, separators=(",", ":")),
+            _utc_now_iso(),
+        ),
+    )
+
+
+def _insert_email(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+    email_id = generate_resend_id("em")
+    created_at = _utc_now_iso()
+    status = str(payload["status"])
+    conn.execute(
+        "INSERT INTO resend_emails "
+        "(id, from_email, to_json, cc_json, bcc_json, reply_to_json, subject, html, text, "
+        "tags_json, headers_json, status, domain_id, created_at, last_event, scheduled_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            email_id,
+            payload["from"],
+            json.dumps(payload["to"]),
+            json.dumps(payload["cc"]),
+            json.dumps(payload["bcc"]),
+            json.dumps(payload["reply_to"]),
+            payload["subject"],
+            payload["html"],
+            payload["text"],
+            json.dumps(payload["tags"]),
+            json.dumps(payload["headers"]),
+            status,
+            None,
+            created_at,
+            status,
+            payload["scheduled_at"],
+        ),
+    )
+    row = conn.execute("SELECT * FROM resend_emails WHERE id = ?", (email_id,)).fetchone()
+    assert row is not None
+    return serialize_email(row)
 
 
 class ResendTwin(BaseTwin):
@@ -215,8 +429,162 @@ class ResendTwin(BaseTwin):
             return JSONResponse(content=_list_contacts(get_conn(), audience_id=audience_id))
 
         @router.get("/emails")
-        async def list_emails() -> JSONResponse:
-            return JSONResponse(content=_list_emails(get_conn()))
+        async def list_emails(request: Request) -> JSONResponse:
+            conn = get_conn()
+            auth_error = _authorize_email_request(request, conn)
+            if auth_error is not None:
+                return auth_error
+
+            raw_limit = request.query_params.get("limit", "20")
+            try:
+                limit = int(raw_limit)
+            except ValueError:
+                return _error_response(422, "validation_error", "limit must be an integer.")
+            if not 1 <= limit <= 100:
+                return _error_response(422, "validation_error", "limit must be between 1 and 100.")
+
+            after = request.query_params.get("after")
+            params: tuple[Any, ...]
+            where = ""
+            if after is not None:
+                cursor = conn.execute(
+                    "SELECT created_at, id FROM resend_emails WHERE id = ?",
+                    (after,),
+                ).fetchone()
+                if cursor is None:
+                    return _error_response(422, "validation_error", "after must be an email ID.")
+                where = "WHERE created_at < ? OR (created_at = ? AND id > ?) "
+                params = (cursor["created_at"], cursor["created_at"], after, limit + 1)
+            else:
+                params = (limit + 1,)
+            rows = conn.execute(
+                f"SELECT * FROM resend_emails {where}ORDER BY created_at DESC, id ASC LIMIT ?",
+                params,
+            ).fetchall()
+            has_more = len(rows) > limit
+            page = rows[:limit]
+            return JSONResponse(
+                content={
+                    "object": "list",
+                    "data": [serialize_email(row) for row in page],
+                    "has_more": has_more,
+                }
+            )
+
+        @router.post("/emails")
+        async def create_email(request: Request) -> JSONResponse:
+            conn = get_conn()
+            auth_error = _authorize_email_request(request, conn)
+            if auth_error is not None:
+                return auth_error
+            try:
+                body = await request.json()
+            except ValueError:
+                return _error_response(422, "validation_error", "Request body must be valid JSON.")
+            payload, validation_error = _normalize_email_payload(body)
+            if validation_error is not None:
+                return validation_error
+            assert payload is not None
+
+            key = request.headers.get("idempotency-key")
+            cached = _lookup_idempotency(conn, key, request.method, request.url.path, payload)
+            if cached is not None:
+                return cached
+
+            with conn:
+                response = _insert_email(conn, payload)
+                _store_idempotency(conn, key, request.method, request.url.path, payload, response)
+            return JSONResponse(content=response)
+
+        @router.post("/emails/batch")
+        async def create_email_batch(request: Request) -> JSONResponse:
+            conn = get_conn()
+            auth_error = _authorize_email_request(request, conn)
+            if auth_error is not None:
+                return auth_error
+            try:
+                body = await request.json()
+            except ValueError:
+                return _error_response(422, "validation_error", "Request body must be valid JSON.")
+            if not isinstance(body, dict) or not isinstance(body.get("emails"), list):
+                return _error_response(422, "validation_error", "emails must be a list.")
+            raw_emails = body["emails"]
+            if not 1 <= len(raw_emails) <= 100:
+                return _error_response(
+                    422,
+                    "validation_error",
+                    "Batch must contain 1 to 100 emails.",
+                )
+
+            emails: list[dict[str, Any]] = []
+            for item in raw_emails:
+                email_payload, validation_error = _normalize_email_payload(item)
+                if validation_error is not None:
+                    return validation_error
+                assert email_payload is not None
+                emails.append(email_payload)
+
+            normalized_body = {"emails": emails}
+            key = request.headers.get("idempotency-key")
+            cached = _lookup_idempotency(
+                conn,
+                key,
+                request.method,
+                request.url.path,
+                normalized_body,
+            )
+            if cached is not None:
+                return cached
+
+            with conn:
+                response = {"data": [_insert_email(conn, item) for item in emails]}
+                _store_idempotency(
+                    conn,
+                    key,
+                    request.method,
+                    request.url.path,
+                    normalized_body,
+                    response,
+                )
+            return JSONResponse(content=response)
+
+        @router.get("/emails/{email_id}")
+        async def retrieve_email(email_id: str, request: Request) -> JSONResponse:
+            conn = get_conn()
+            auth_error = _authorize_email_request(request, conn)
+            if auth_error is not None:
+                return auth_error
+            row = conn.execute("SELECT * FROM resend_emails WHERE id = ?", (email_id,)).fetchone()
+            if row is None:
+                return _error_response(404, "not_found", "Email not found.")
+            return JSONResponse(content=serialize_email(row))
+
+        @router.post("/emails/{email_id}/cancel")
+        async def cancel_email(email_id: str, request: Request) -> JSONResponse:
+            conn = get_conn()
+            auth_error = _authorize_email_request(request, conn)
+            if auth_error is not None:
+                return auth_error
+            row = conn.execute("SELECT * FROM resend_emails WHERE id = ?", (email_id,)).fetchone()
+            if row is None:
+                return _error_response(404, "not_found", "Email not found.")
+            if str(row["status"]) != "scheduled":
+                return _error_response(
+                    422,
+                    "validation_error",
+                    "Only scheduled emails can be canceled.",
+                )
+            with conn:
+                conn.execute(
+                    "UPDATE resend_emails SET status = 'canceled', last_event = 'canceled' "
+                    "WHERE id = ?",
+                    (email_id,),
+                )
+            updated = conn.execute(
+                "SELECT * FROM resend_emails WHERE id = ?", (email_id,)
+            ).fetchone()
+            assert updated is not None
+            return JSONResponse(content=serialize_email(updated))
 
         return router
 
