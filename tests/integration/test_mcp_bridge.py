@@ -53,11 +53,12 @@ async def test_stateless_mcp_2026_lists_tools_and_shares_sqlite_with_rest(
     assert list_resp.status_code == 200
     assert list_resp.headers["mcp-protocol-version"] == MCP_PROTOCOL_STATELESS
     tools = list_resp.json()["result"]["tools"]
-    assert len(tools) == 30
+    assert len(tools) == 31
     names = {t["name"] for t in tools}
     assert "stripe_create_refund" in names
     assert "github_merge_pull_request" in names
     assert "resend_list_emails" in names
+    assert "slack_list_channels" in names
 
     call_resp = await client.post(
         "/mcp",
@@ -261,5 +262,5 @@ async def test_mcp_stdio_transport_round_trip(mcp_env: MCPEnv) -> None:
     responses = [json.loads(line) for line in writer.getvalue().splitlines() if line.strip()]
     assert len(responses) == 3
     assert responses[0]["result"]["protocolVersion"] == MCP_PROTOCOL_STATEFUL
-    assert len(responses[1]["result"]["tools"]) == 30
+    assert len(responses[1]["result"]["tools"]) == 31
     assert len(responses[2]["result"]["structuredContent"]["data"]) == 2

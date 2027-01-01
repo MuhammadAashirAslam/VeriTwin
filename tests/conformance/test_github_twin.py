@@ -29,6 +29,7 @@ def test_default_registry_discovers_both_github_and_stripe() -> None:
     registry = default_registry()
     assert {"github", "stripe"}.issubset(set(registry.names()))
     assert "resend" in registry.names()
+    assert "slack" in registry.names()
 
 
 def test_get_github_seed_returns_isolated_copies() -> None:
