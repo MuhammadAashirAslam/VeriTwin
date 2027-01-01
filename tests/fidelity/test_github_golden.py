@@ -169,6 +169,10 @@ def test_github_twin_matches_offline_golden_recording(tmp_path: Path) -> None:
     assert cand_by_name["reopen issue"]["shape"]["state_reason"] == ["string"]
     assert cand_by_name["reopen issue"]["shape"]["closed_by"] == ["null"]
 
+    repo_case = next(c for c in comparisons if c.name == "get repo")
+    assert repo_case.coverage == 100.0
+    assert repo_case.missing_keys == 0
+
     # Empty reference shape (e.g. list PR reviews) must be flagged honestly, not scored 100%.
     pr_reviews = next(c for c in comparisons if c.name == "list PR reviews")
     assert pr_reviews.empty_reference_shape is True

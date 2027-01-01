@@ -83,6 +83,60 @@ async def test_github_repos_and_private_auth(github_env: GitHubClientEnv) -> Non
     assert dup.status_code == 422
 
 
+async def test_github_repo_metadata_and_live_open_issue_count(github_env: GitHubClientEnv) -> None:
+    conn = github_env.conn
+    repo_id = int(
+        conn.execute("SELECT id FROM github_repos WHERE full_name = 'acme/support'").fetchone()[0]
+    )
+    created_at = "2027-01-01T00:00:00Z"
+    conn.executemany(
+        "INSERT INTO github_issues "
+        "(repo_id, number, title, state, author, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            (repo_id, 42, "Issue 42", "open", "alice", created_at, created_at),
+            (repo_id, 43, "Issue 43", "open", "alice", created_at, created_at),
+            (repo_id, 44, "Closed issue 44", "closed", "alice", created_at, created_at),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO github_pull_requests "
+        "(repo_id, number, title, state, head_branch, base_branch, author, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (repo_id, 42, "PR 42", "open", "feature-42", "main", "alice", created_at, created_at),
+            (repo_id, 44, "PR 44", "open", "feature-44", "main", "alice", created_at, created_at),
+            (
+                repo_id,
+                45,
+                "Closed PR 45",
+                "closed",
+                "feature-45",
+                "main",
+                "alice",
+                created_at,
+                created_at,
+            ),
+        ],
+    )
+
+    repo = (await github_env.client.get("/github/repos/acme/support")).json()
+    listed = (await github_env.client.get("/github/users/acme/repos")).json()
+    listed_repo = next(item for item in listed if item["full_name"] == "acme/support")
+    for payload in (repo, listed_repo):
+        assert payload["open_issues_count"] == 3
+        assert payload["open_issues"] == 3
+        assert payload["allow_auto_merge"] is False
+        assert payload["allow_forking"] is True
+        assert payload["allow_merge_commit"] is True
+        assert payload["allow_rebase_merge"] is True
+        assert payload["allow_squash_merge"] is True
+        assert payload["has_discussions"] is False
+        assert payload["has_pull_requests"] is True
+        assert payload["topics"] == []
+        assert payload["permissions"]["pull"] is True
+
+
 async def test_github_issues_labels_comments_and_pagination(github_env: GitHubClientEnv) -> None:
     client = github_env.client
     auth = {"Authorization": "token actor:triage-bot"}

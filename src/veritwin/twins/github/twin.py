@@ -163,6 +163,19 @@ def _require_repo(
     return row
 
 
+def _count_open_issues(conn: sqlite3.Connection, repo_id: int) -> int:
+    """Count unique open issue and pull request numbers for a repository."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM ("
+        "SELECT number FROM github_issues WHERE repo_id = ? AND state = 'open' "
+        "UNION "
+        "SELECT number FROM github_pull_requests WHERE repo_id = ? AND state = 'open'"
+        ")",
+        (repo_id, repo_id),
+    ).fetchone()
+    return int(row[0])
+
+
 def _find_issue(conn: sqlite3.Connection, repo_id: int, issue_number: int) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT * FROM github_issues WHERE repo_id = ? AND number = ?",
@@ -1618,7 +1631,16 @@ class GitHubTwin(BaseTwin):
                     per_page=per_page_num,
                     total_count=total,
                 )
-                return _json_response([serialize_repo(r) for r in page_rows], link=link)
+                return _json_response(
+                    [
+                        serialize_repo(
+                            row,
+                            open_issues_count=_count_open_issues(conn, int(row["id"])),
+                        )
+                        for row in page_rows
+                    ],
+                    link=link,
+                )
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
@@ -1629,8 +1651,14 @@ class GitHubTwin(BaseTwin):
                 authorized = bool(auth_header and auth_header.strip())
                 if authorized:
                     resolve_github_actor(auth_header, required=True)
-                repo_row = _require_repo(get_conn(), owner, repo, authorized=authorized)
-                return _json_response(serialize_repo(repo_row))
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                return _json_response(
+                    serialize_repo(
+                        repo_row,
+                        open_issues_count=_count_open_issues(conn, int(repo_row["id"])),
+                    )
+                )
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
