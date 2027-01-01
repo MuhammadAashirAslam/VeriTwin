@@ -626,6 +626,176 @@ async def test_github_pr_review_self_and_body_rules(github_env: GitHubClientEnv)
     assert blank_approve.json()["state"] == "APPROVED"
 
 
+async def _open_pr(client: AsyncClient, title: str) -> str:
+    """Open a PR as `contributor` and return its REST path."""
+    resp = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": title, "head": "feat/reviews"},
+        headers={"Authorization": "Bearer actor:contributor"},
+    )
+    assert resp.status_code == 201
+    return f"/github/repos/acme/support/pulls/{resp.json()['number']}"
+
+
+async def test_github_review_inline_comments_are_listed_apart_from_reviews(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "Bearer actor:reviewer"}
+    pr_path = await _open_pr(client, "Inline comments")
+
+    review = await client.post(
+        f"{pr_path}/reviews",
+        json={
+            "event": "APPROVE",
+            "body": "Two small things.",
+            "comments": [
+                {"body": "Rename this.", "path": "src/app.py", "line": 12},
+                {"body": "[x] looks done", "path": "src/app.py", "position": 3},
+            ],
+        },
+        headers=auth,
+    )
+    assert review.status_code == 200
+    review_id = review.json()["id"]
+
+    # A standalone comment gets its own COMMENTED review with an empty body.
+    standalone = await client.post(
+        f"{pr_path}/comments",
+        json={"body": "One more.", "path": "README.md", "line": 1},
+        headers=auth,
+    )
+    assert standalone.status_code == 201
+
+    comments = (await client.get(f"{pr_path}/comments")).json()
+    assert [(c["body"], c["path"], c["line"], c["position"]) for c in comments] == [
+        ("Rename this.", "src/app.py", 12, None),
+        ("[x] looks done", "src/app.py", None, 3),
+        ("One more.", "README.md", 1, None),
+    ]
+    assert comments[2] == standalone.json()
+    assert [c["pull_request_review_id"] for c in comments[:2]] == [review_id, review_id]
+    assert {c["user"]["login"] for c in comments} == {"reviewer"}
+    assert (await client.get(pr_path)).json()["review_comments"] == 3
+
+    reviews = (await client.get(f"{pr_path}/reviews")).json()
+    assert [(r["id"], r["state"], r["body"]) for r in reviews] == [
+        (review_id, "APPROVED", "Two small things."),
+        (comments[2]["pull_request_review_id"], "COMMENTED", ""),
+    ]
+
+
+async def test_github_review_text_stays_out_of_issue_comments(
+    github_env: GitHubClientEnv,
+) -> None:
+    """Checked against api.github.com: neither review bodies nor inline comments show up there."""
+    client = github_env.client
+    pr_path = await _open_pr(client, "No mirroring")
+    review = await client.post(
+        f"{pr_path}/reviews",
+        json={"event": "COMMENT", "body": "Summary", "comments": [{"body": "Inline"}]},
+        headers={"Authorization": "Bearer actor:reviewer"},
+    )
+    assert review.status_code == 200
+
+    issue_comments = await client.get(f"{pr_path.replace('/pulls/', '/issues/')}/comments")
+    assert issue_comments.status_code == 200
+    assert issue_comments.json() == []
+    assert [c["body"] for c in (await client.get(f"{pr_path}/comments")).json()] == ["Inline"]
+
+
+@pytest.mark.parametrize(
+    ("comments", "field", "code"),
+    [
+        ("nope", "comments", "invalid"),
+        (["nope"], "comments", "invalid"),
+        ([{"path": "a.py"}], "body", "missing_field"),
+        ([{"body": "  "}], "body", "invalid"),
+        ([{"body": 5}], "body", "invalid"),
+        ([{"body": "x", "path": ""}], "path", "invalid"),
+        ([{"body": "x", "line": "12"}], "line", "invalid"),
+        ([{"body": "x", "line": True}], "line", "invalid"),
+        ([{"body": "x", "line": 0}], "line", "invalid"),
+        ([{"body": "x", "position": 2**63}], "position", "invalid"),
+    ],
+)
+async def test_github_review_with_a_bad_inline_comment_saves_nothing(
+    github_env: GitHubClientEnv, comments: object, field: str, code: str
+) -> None:
+    client = github_env.client
+    pr_path = await _open_pr(client, "Bad inline comment")
+    if isinstance(comments, list):
+        comments = [{"body": "This one is fine."}, *comments]
+
+    resp = await client.post(
+        f"{pr_path}/reviews",
+        json={"event": "COMMENT", "body": "Summary", "comments": comments},
+        headers={"Authorization": "Bearer actor:reviewer"},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["errors"] == [
+        {"resource": "PullRequestReviewComment", "field": field, "code": code}
+    ]
+    assert (await client.get(f"{pr_path}/reviews")).json() == []
+    assert (await client.get(f"{pr_path}/comments")).json() == []
+
+
+async def test_github_single_review_lookup_and_dismissal(github_env: GitHubClientEnv) -> None:
+    client = github_env.client
+    auth = {"Authorization": "Bearer actor:reviewer"}
+    pr_path = await _open_pr(client, "Dismissals")
+    other_pr_path = await _open_pr(client, "Another PR")
+
+    for event, state in (("APPROVE", "APPROVED"), ("REQUEST_CHANGES", "CHANGES_REQUESTED")):
+        created = await client.post(
+            f"{pr_path}/reviews", json={"event": event, "body": "Reasons"}, headers=auth
+        )
+        review = created.json()
+        review_url = f"{pr_path}/reviews/{review['id']}"
+        assert review["state"] == state
+        fetched = await client.get(review_url)
+        assert fetched.status_code == 200
+        assert fetched.json() == review
+
+        # Nothing below may change the review until a valid dismissal is sent.
+        dismissal = {"message": "Out of date"}
+        assert (await client.put(f"{review_url}/dismissals", json=dismissal)).status_code == 401
+        for body, code in (({}, "missing_field"), ({"message": " "}, "invalid")):
+            bad = await client.put(f"{review_url}/dismissals", json=body, headers=auth)
+            assert bad.status_code == 422
+            assert bad.json()["errors"] == [
+                {"resource": "PullRequestReview", "field": "message", "code": code}
+            ]
+        for missing in (
+            f"{other_pr_path}/reviews/{review['id']}",
+            f"{pr_path}/reviews/9999",
+            f"{pr_path}/reviews/abc",
+            f"/github/repos/acme/support/pulls/9999/reviews/{review['id']}",
+        ):
+            assert (await client.get(missing)).status_code == 404
+            gone = await client.put(f"{missing}/dismissals", json=dismissal, headers=auth)
+            assert gone.status_code == 404
+        assert (await client.get(review_url)).json() == review
+
+        dismissed = await client.put(f"{review_url}/dismissals", json=dismissal, headers=auth)
+        assert dismissed.status_code == 200
+        assert dismissed.json() == {**review, "state": "DISMISSED"}
+        assert (await client.get(review_url)).json()["state"] == "DISMISSED"
+
+        again = await client.put(f"{review_url}/dismissals", json=dismissal, headers=auth)
+        assert again.status_code == 422
+        assert again.json()["errors"] == ["Can not dismiss a dismissed pull request review"]
+
+    comment = await client.post(
+        f"{pr_path}/reviews", json={"event": "COMMENT", "body": "Note"}, headers=auth
+    )
+    refused = await client.put(
+        f"{pr_path}/reviews/{comment.json()['id']}/dismissals", json=dismissal, headers=auth
+    )
+    assert refused.status_code == 422
+    assert refused.json()["errors"] == ["Can not dismiss a commented pull request review"]
+
+
 async def test_github_pr_accessible_via_issue_endpoints(github_env: GitHubClientEnv) -> None:
     client = github_env.client
     auth = {"Authorization": "Bearer actor:maintainer"}
@@ -996,3 +1166,308 @@ async def test_github_pr_comment_ids_share_the_issue_comment_counter(
     assert fetched_pr.status_code == 200
     assert fetched_pr.json()["body"] == "On the pull request"
     assert fetched_pr.json()["issue_url"].endswith(f"/issues/{pr_num}")
+
+
+async def test_github_issue_comment_edit_and_delete(github_env: GitHubClientEnv) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+
+    created = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Comment edits"},
+        headers=auth,
+    )
+    issue_num = int(created.json()["number"])
+    comment = await client.post(
+        f"/github/repos/acme/support/issues/{issue_num}/comments",
+        json={"body": "First draft"},
+        headers=auth,
+    )
+    assert comment.status_code == 201
+    comment_id = int(comment.json()["id"])
+
+    patched = await client.patch(
+        f"/github/repos/acme/support/issues/comments/{comment_id}",
+        json={"body": "Second draft"},
+        headers=auth,
+    )
+    assert patched.status_code == 200
+    assert patched.json()["body"] == "Second draft"
+    assert patched.json()["id"] == comment_id
+    assert patched.json()["updated_at"] >= patched.json()["created_at"]
+
+    blank = await client.patch(
+        f"/github/repos/acme/support/issues/comments/{comment_id}",
+        json={"body": "   "},
+        headers=auth,
+    )
+    assert blank.status_code == 422
+
+    unauthenticated = await client.patch(
+        f"/github/repos/acme/support/issues/comments/{comment_id}",
+        json={"body": "no auth"},
+    )
+    assert unauthenticated.status_code == 401
+
+    # Another repo cannot see or touch this comment.
+    other_repo = await client.get(
+        f"/github/repos/acme/internal/issues/comments/{comment_id}", headers=auth
+    )
+    assert other_repo.status_code == 404
+    other_patch = await client.patch(
+        f"/github/repos/acme/internal/issues/comments/{comment_id}",
+        json={"body": "nope"},
+        headers=auth,
+    )
+    assert other_patch.status_code == 404
+
+    deleted = await client.delete(
+        f"/github/repos/acme/support/issues/comments/{comment_id}", headers=auth
+    )
+    assert deleted.status_code == 204
+    gone = await client.get(f"/github/repos/acme/support/issues/comments/{comment_id}")
+    assert gone.status_code == 404
+    missing_delete = await client.delete(
+        f"/github/repos/acme/support/issues/comments/{comment_id}", headers=auth
+    )
+    assert missing_delete.status_code == 404
+
+
+async def test_github_milestones_crud_and_issue_attachment(github_env: GitHubClientEnv) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+
+    created = await client.post(
+        "/github/repos/acme/support/milestones",
+        json={"title": "v1.0", "description": "First release", "due_on": "2027-02-01T00:00:00Z"},
+        headers=auth,
+    )
+    assert created.status_code == 201
+    milestone = created.json()
+    assert milestone["number"] == 1
+    assert milestone["title"] == "v1.0"
+    assert milestone["state"] == "open"
+    assert milestone["open_issues"] == 0
+
+    second = await client.post(
+        "/github/repos/acme/support/milestones", json={"title": "v1.1"}, headers=auth
+    )
+    assert second.status_code == 201
+    assert second.json()["number"] == 2
+
+    bad_state = await client.post(
+        "/github/repos/acme/support/milestones",
+        json={"title": "bad", "state": "nope"},
+        headers=auth,
+    )
+    assert bad_state.status_code == 422
+    missing_title = await client.post(
+        "/github/repos/acme/support/milestones", json={}, headers=auth
+    )
+    assert missing_title.status_code == 422
+
+    # Attaching a milestone to an issue, then clearing it again.
+    issue = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Milestoned issue", "milestone": 1},
+        headers=auth,
+    )
+    assert issue.status_code == 201
+    assert issue.json()["milestone"]["number"] == 1
+    issue_num = int(issue.json()["number"])
+
+    refreshed = await client.get("/github/repos/acme/support/milestones/1")
+    assert refreshed.json()["open_issues"] == 1
+
+    unknown_milestone = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Bad milestone", "milestone": 99},
+        headers=auth,
+    )
+    assert unknown_milestone.status_code == 422
+
+    cleared = await client.patch(
+        f"/github/repos/acme/support/issues/{issue_num}",
+        json={"milestone": None},
+        headers=auth,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["milestone"] is None
+
+    # State filtering and closing a milestone.
+    closed = await client.patch(
+        "/github/repos/acme/support/milestones/2", json={"state": "closed"}, headers=auth
+    )
+    assert closed.status_code == 200
+    assert closed.json()["state"] == "closed"
+    assert closed.json()["closed_at"] is not None
+
+    open_only = await client.get("/github/repos/acme/support/milestones", params={"state": "open"})
+    assert [m["number"] for m in open_only.json()] == [1]
+    closed_only = await client.get(
+        "/github/repos/acme/support/milestones", params={"state": "closed"}
+    )
+    assert [m["number"] for m in closed_only.json()] == [2]
+    everything = await client.get("/github/repos/acme/support/milestones", params={"state": "all"})
+    assert [m["number"] for m in everything.json()] == [1, 2]
+
+    # Deleting a milestone clears the issue references and returns 204.
+    reattached = await client.patch(
+        f"/github/repos/acme/support/issues/{issue_num}",
+        json={"milestone": 1},
+        headers=auth,
+    )
+    assert reattached.json()["milestone"]["number"] == 1
+
+    deleted = await client.delete("/github/repos/acme/support/milestones/1", headers=auth)
+    assert deleted.status_code == 204
+    gone = await client.get("/github/repos/acme/support/milestones/1")
+    assert gone.status_code == 404
+    after_delete = await client.get(f"/github/repos/acme/support/issues/{issue_num}")
+    assert after_delete.json()["milestone"] is None
+    assert (
+        await client.delete("/github/repos/acme/support/milestones/1", headers=auth)
+    ).status_code == 404
+
+
+async def test_github_pr_comment_edits_and_id_monotonicity(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+
+    pr = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "PR comment edits", "head": "feat/pr-comment-edits"},
+        headers=auth,
+    )
+    pr_num = int(pr.json()["number"])
+    created = await client.post(
+        f"/github/repos/acme/support/issues/{pr_num}/comments",
+        json={"body": "First pass"},
+        headers=auth,
+    )
+    assert created.status_code == 201
+    comment_id = int(created.json()["id"])
+
+    patched = await client.patch(
+        f"/github/repos/acme/support/issues/comments/{comment_id}",
+        json={"body": "Second pass"},
+        headers=auth,
+    )
+    assert patched.status_code == 200
+    assert patched.json()["body"] == "Second pass"
+    assert patched.json()["issue_url"].endswith(f"/issues/{pr_num}")
+
+    non_string = await client.patch(
+        f"/github/repos/acme/support/issues/comments/{comment_id}",
+        json={"body": 7},
+        headers=auth,
+    )
+    assert non_string.status_code == 422
+
+    unauthenticated = await client.delete(
+        f"/github/repos/acme/support/issues/comments/{comment_id}"
+    )
+    assert unauthenticated.status_code == 401
+    cross_repo = await client.delete(
+        f"/github/repos/acme/internal/issues/comments/{comment_id}", headers=auth
+    )
+    assert cross_repo.status_code == 404
+
+    deleted = await client.delete(
+        f"/github/repos/acme/support/issues/comments/{comment_id}", headers=auth
+    )
+    assert deleted.status_code == 204
+    assert deleted.headers["X-GitHub-Api-Version"] == "2022-11-28"
+
+    # Deleting the newest comment must not hand its id to the next one.
+    fresh = await client.post(
+        f"/github/repos/acme/support/issues/{pr_num}/comments",
+        json={"body": "After the delete"},
+        headers=auth,
+    )
+    assert fresh.status_code == 201
+    assert int(fresh.json()["id"]) > comment_id
+
+
+async def test_github_milestone_sorting_pagination_and_reopen(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+
+    dated_late = await client.post(
+        "/github/repos/acme/support/milestones",
+        json={"title": "late", "due_on": "2027-03-01T00:00:00Z"},
+        headers=auth,
+    )
+    dated_early = await client.post(
+        "/github/repos/acme/support/milestones",
+        json={"title": "early", "due_on": "2027-02-01T00:00:00Z"},
+        headers=auth,
+    )
+    undated = await client.post(
+        "/github/repos/acme/support/milestones", json={"title": "undated"}, headers=auth
+    )
+    assert dated_late.status_code == dated_early.status_code == undated.status_code == 201
+
+    ascending = await client.get("/github/repos/acme/support/milestones")
+    assert [m["title"] for m in ascending.json()] == ["early", "late", "undated"]
+
+    descending = await client.get(
+        "/github/repos/acme/support/milestones", params={"direction": "desc"}
+    )
+    # Undated milestones stay last in both directions.
+    assert [m["title"] for m in descending.json()] == ["late", "early", "undated"]
+
+    by_completeness = await client.get(
+        "/github/repos/acme/support/milestones", params={"sort": "completeness"}
+    )
+    assert [m["title"] for m in by_completeness.json()] == ["late", "early", "undated"]
+
+    page_one = await client.get(
+        "/github/repos/acme/support/milestones", params={"per_page": 2, "page": 1}
+    )
+    assert len(page_one.json()) == 2
+    assert 'rel="next"' in page_one.headers["Link"]
+    page_two = await client.get(
+        "/github/repos/acme/support/milestones", params={"per_page": 2, "page": 2}
+    )
+    assert len(page_two.json()) == 1
+
+    # Closed counts, then reopening clears closed_at.
+    closed = await client.patch(
+        "/github/repos/acme/support/milestones/1", json={"state": "closed"}, headers=auth
+    )
+    assert closed.status_code == 200
+    assert closed.json()["closed_at"] is not None
+    reopened = await client.patch(
+        "/github/repos/acme/support/milestones/1", json={"state": "open"}, headers=auth
+    )
+    assert reopened.status_code == 200
+    assert reopened.json()["closed_at"] is None
+    assert reopened.json()["state"] == "open"
+
+    issue = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Closes into milestone", "milestone": 1},
+        headers=auth,
+    )
+    assert issue.status_code == 201
+    await client.patch(
+        f"/github/repos/acme/support/issues/{issue.json()['number']}",
+        json={"state": "closed"},
+        headers=auth,
+    )
+    counts = await client.get("/github/repos/acme/support/milestones/1")
+    assert counts.json()["open_issues"] == 0
+    assert counts.json()["closed_issues"] == 1
+
+    for bad in (True, "1"):
+        invalid = await client.post(
+            "/github/repos/acme/support/issues",
+            json={"title": "bad milestone", "milestone": bad},
+            headers=auth,
+        )
+        assert invalid.status_code == 422, bad

@@ -92,3 +92,37 @@ async def test_github_mcp_mutations_visible_via_rest() -> None:
             assert pr_body["merge_commit_sha"] == merge_result["sha"]
     finally:
         conn.close()
+
+
+def test_github_twin_migrates_issue_milestone_column() -> None:
+    """A pre-existing state.db without milestone_number migrates instead of raising."""
+    conn = sqlite3.connect(":memory:")
+    configure_sqlite_connection(conn)
+    conn.executescript(
+        """
+        CREATE TABLE github_issues (
+            id INTEGER PRIMARY KEY,
+            repo_id INTEGER NOT NULL,
+            number INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT 'open',
+            author TEXT NOT NULL,
+            assignee TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            closed_at TEXT
+        );
+        """
+    )
+    conn.commit()
+
+    twin = GitHubTwin()
+    twin.initialize(conn)
+    twin.initialize(conn)
+
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(github_issues)").fetchall()}
+    assert "milestone_number" in columns
+    assert "state_reason" in columns
+    assert "closed_by" in columns
+    conn.close()

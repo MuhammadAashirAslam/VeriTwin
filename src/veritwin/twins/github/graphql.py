@@ -81,6 +81,7 @@ class _Plan:
     """A checked field: its final arguments, and what to select per result type."""
 
     key: str
+    name: str
     type: str
     resolve: _Resolver
     args: _Args
@@ -255,7 +256,7 @@ def _ordered(rows: list[sqlite3.Row], order: dict[str, Any] | None) -> list[sqli
 
 
 def _with_labels(
-    ctx: _Context, rows: list[sqlite3.Row], names: list[str] | None, join: str
+    ctx: _Context, repo_id: int, rows: list[sqlite3.Row], names: list[str] | None, join: str
 ) -> list[sqlite3.Row]:
     """Keep rows that carry at least one of ``names``, which is how GraphQL filters."""
     if names is None:
@@ -265,7 +266,8 @@ def _with_labels(
         int(row[0])
         for row in ctx.conn.execute(
             f"SELECT j.{join}_id, l.name FROM github_{join}_labels j "
-            "JOIN github_labels l ON l.id = j.label_id"
+            "JOIN github_labels l ON l.id = j.label_id WHERE l.repo_id = ?",
+            (repo_id,),
         )
         if str(row[1]).lower() in wanted
     }
@@ -281,7 +283,7 @@ def _resolve_issues(ctx: _Context, obj: _Object, args: _Args) -> _Object:
     ).fetchall()
     if args.get("states") is not None:
         rows = [row for row in rows if str(row["state"]).upper() in args["states"]]
-    rows = _with_labels(ctx, rows, args.get("labels"), "issue")
+    rows = _with_labels(ctx, int(repo["id"]), rows, args.get("labels"), "issue")
     rows = _ordered(rows, args.get("orderBy"))
     return _connection("Issue", rows, args, lambda row: _issue(ctx, repo, row))
 
@@ -300,7 +302,7 @@ def _resolve_pull_requests(ctx: _Context, obj: _Object, args: _Args) -> _Object:
     for arg, column in (("headRefName", "head_branch"), ("baseRefName", "base_branch")):
         if args.get(arg) is not None:
             rows = [row for row in rows if str(row[column]) == args[arg]]
-    rows = _with_labels(ctx, rows, args.get("labels"), "pr")
+    rows = _with_labels(ctx, int(repo["id"]), rows, args.get("labels"), "pr")
     rows = _ordered(rows, args.get("orderBy"))
     return _connection("PullRequest", rows, args, lambda row: _pull_request(ctx, repo, row))
 
@@ -918,16 +920,23 @@ class _Checker:
                 for possible in _possible(type_name)
             }
             if type_name.endswith("Connection"):
-                problem = self._page_problem(first, args, selections, type_name)
+                read = {child.name for child in children[type_name]}
+                problem = self._page_problem(first.name, args, read)
         return _Plan(
-            first.key, definition.type, definition.resolve, args, children, first.pos, problem
+            first.key,
+            first.name,
+            definition.type,
+            definition.resolve,
+            args,
+            children,
+            first.pos,
+            problem,
         )
 
     def _page_problem(
-        self, node: FieldNode, args: _Args, selections: list[list[Selection]], type_name: str
+        self, name: str, args: _Args, read: set[str]
     ) -> tuple[str, str | None] | None:
         """Return the message and type of a paging mistake, which GitHub reports as it runs."""
-        name = node.name
         sizes = {key: args[key] for key in ("first", "last") if args.get(key) is not None}
         if len(sizes) == 2:
             return (
@@ -947,10 +956,6 @@ class _Checker:
                     f"`{key}` limit of {_MAX_PAGE} records.",
                     "EXCESSIVE_PAGINATION",
                 )
-        groups: dict[str, list[FieldNode]] = {}
-        for selection_set in selections:
-            self._collect(type_name, type_name, selection_set, groups, 1)
-        read = {item.name for nodes in groups.values() for item in nodes}
         if not sizes and read - {"totalCount", "__typename"}:
             return (
                 "You must provide a `first` or `last` value to properly paginate the "
@@ -1005,14 +1010,14 @@ class _Runner:
             conn.execute("SAVEPOINT github_graphql")
         try:
             value = plan.resolve(self._ctx, obj, plan.args)
-        except (GitHubAPIError, GraphQLError) as exc:
+        except Exception as exc:
             if atomic:
                 conn.execute("ROLLBACK TO github_graphql")
                 conn.execute("RELEASE github_graphql")
-            if isinstance(exc, GraphQLError):
-                raise
-            error_type = _ERROR_TYPES.get(exc.status_code, "UNPROCESSABLE")
-            raise GraphQLError(exc.message, error_type=error_type) from exc
+            if isinstance(exc, GitHubAPIError):
+                error_type = _ERROR_TYPES.get(exc.status_code, "UNPROCESSABLE")
+                raise GraphQLError(exc.message, error_type=error_type) from exc
+            raise
         if atomic:
             conn.execute("RELEASE github_graphql")
         return value
@@ -1050,7 +1055,9 @@ def execute(conn: sqlite3.Connection, actor: str, payload: dict[str, Any]) -> di
     source = payload.get("query")
     if not isinstance(source, str) or not source.strip():
         return _failed("A query attribute must be specified and must be a string.")
-    variables = payload.get("variables") or {}
+    variables = payload.get("variables")
+    if variables is None:
+        variables = {}
     if not isinstance(variables, dict):
         return _failed("Variables must be a JSON object.")
     name = payload.get("operationName")

@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import math
-import re
 import sqlite3
 from datetime import UTC, datetime
 from typing import Any
@@ -389,12 +388,45 @@ def serialize_comment(
     }
 
 
+def serialize_milestone(
+    row: sqlite3.Row,
+    *,
+    repo_full_name: str,
+    open_issues: int = 0,
+    closed_issues: int = 0,
+) -> dict[str, Any]:
+    """Convert a github_milestones row to GitHub REST Milestone JSON."""
+    milestone_id = int(row["id"])
+    number = int(row["number"])
+    repo_url = f"https://api.github.com/repos/{repo_full_name}"
+    milestone_url = f"{repo_url}/milestones/{number}"
+    return {
+        "url": milestone_url,
+        "html_url": f"https://github.com/{repo_full_name}/milestone/{number}",
+        "labels_url": f"{milestone_url}/labels",
+        "id": milestone_id,
+        "node_id": _node_id("MI", milestone_id),
+        "number": number,
+        "title": str(row["title"]),
+        "description": str(row["description"]) or None,
+        "creator": _user_obj(str(row["creator"])),
+        "open_issues": open_issues,
+        "closed_issues": closed_issues,
+        "state": str(row["state"]),
+        "created_at": str(row["created_at"]),
+        "updated_at": str(row["updated_at"]),
+        "due_on": row["due_on"],
+        "closed_at": row["closed_at"],
+    }
+
+
 def serialize_issue(
     row: sqlite3.Row,
     *,
     repo_full_name: str,
     labels: list[dict[str, Any]],
     comments_count: int,
+    milestone: dict[str, Any] | None = None,
     pull_request: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Convert a github_issues row to GitHub REST Issue JSON."""
@@ -429,7 +461,7 @@ def serialize_issue(
         "labels": labels,
         "assignee": assignee_obj,
         "assignees": [assignee_obj] if assignee_obj is not None else [],
-        "milestone": None,
+        "milestone": milestone,
         "locked": False,
         "active_lock_reason": None,
         "comments": comments_count,
@@ -685,56 +717,24 @@ def serialize_repo_file(
     return payload
 
 
-_PR_COMMENT_META_RE = re.compile(
-    r"^\[(?P<path>[^\]\r\n]+?)(?::(?P<line>\d+))?\] (?P<body>.*)$",
-    re.DOTALL,
-)
-
-
-def format_pr_comment_body(
-    body: str,
-    *,
-    path: str | None = None,
-    line: int | None = None,
-) -> str:
-    """Encode optional inline review path/line metadata into a stored comment body."""
-    if path and path.strip():
-        clean_path = path.strip()
-        if line is not None:
-            return f"[{clean_path}:{line}] {body}"
-        return f"[{clean_path}] {body}"
-    return body
-
-
-def parse_pr_comment_body(stored_body: str) -> tuple[str | None, int | None, str]:
-    """Extract optional inline path/line metadata from a stored PR comment body."""
-    match = _PR_COMMENT_META_RE.match(stored_body)
-    if match is None:
-        return None, None, stored_body
-    path = match.group("path")
-    line_str = match.group("line")
-    line = int(line_str) if line_str is not None else None
-    return path, line, match.group("body")
-
-
 def serialize_pr_comment(
     row: sqlite3.Row,
     *,
     repo_full_name: str,
     pr_number: int,
 ) -> dict[str, Any]:
-    """Convert a github_pr_reviews row into GitHub REST PR Review Comment JSON."""
+    """Convert a github_pr_review_comments row (joined with its review's author) to REST JSON."""
     comment_id = int(row["id"])
-    submitted_at = str(row["submitted_at"])
-    path, line, body = parse_pr_comment_body(str(row["body"]))
     return {
         "id": comment_id,
-        "body": body,
-        "path": path,
-        "line": line,
+        "pull_request_review_id": int(row["review_id"]),
+        "body": str(row["body"]),
+        "path": row["path"],
+        "line": row["line"],
+        "position": row["position"],
         "user": _user_obj(str(row["author"])),
-        "created_at": submitted_at,
-        "updated_at": submitted_at,
+        "created_at": str(row["created_at"]),
+        "updated_at": str(row["updated_at"]),
         "pull_request_url": f"https://api.github.com/repos/{repo_full_name}/pulls/{pr_number}",
         "html_url": (
             f"https://github.com/{repo_full_name}/pull/{pr_number}#discussion_r{comment_id}"
@@ -780,14 +780,13 @@ __all__ = [
     "GitHubAPIError",
     "build_link_header",
     "compute_blob_sha",
-    "format_pr_comment_body",
     "github_headers",
     "normalize_repo_path",
-    "parse_pr_comment_body",
     "resolve_github_actor",
     "serialize_comment",
     "serialize_issue",
     "serialize_label",
+    "serialize_milestone",
     "serialize_pr_as_issue",
     "serialize_pr_comment",
     "serialize_pull_request",

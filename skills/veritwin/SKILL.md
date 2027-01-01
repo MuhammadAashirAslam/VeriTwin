@@ -130,7 +130,9 @@ print(issue["title"], comment["id"])
 
 Supported GitHub routes under `/github`: `/user/repos`, `/users/{owner}/repos`,
 `/repos/{owner}/{repo}`, labels, issues, issue comments, pull requests,
-`/pulls/{pull_number}/merge`, `/pulls/{pull_number}/reviews`, and `/graphql`.
+`/pulls/{pull_number}/merge`, `/pulls/{pull_number}/comments`,
+`/pulls/{pull_number}/reviews` (plus `/{review_id}` and `/{review_id}/dismissals`), and
+`/graphql`.
 
 `POST /github/graphql` needs a token and shares its tables and node ids with REST.
 It supports:

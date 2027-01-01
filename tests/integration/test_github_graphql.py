@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient, Response
 
 from veritwin.core.snapshot import configure_sqlite_connection
 from veritwin.twins.github import GitHubTwin
+from veritwin.twins.github import twin as twin_module
 
 AUTH = {"Authorization": "Bearer actor:alice"}
 REPO = "/github/repos/acme/support"
@@ -472,6 +473,36 @@ async def test_one_failed_mutation_keeps_the_others(env: Env) -> None:
     assert not env.conn.in_transaction
 
 
+async def test_unexpected_error_closes_the_savepoint(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issue = await env.rest("GET", "/issues/1")
+    real = twin_module._add_comment_record
+
+    def write_then_crash(*args: Any) -> dict[str, Any]:
+        comment = real(*args)
+        if comment["body"] == "crash":
+            raise RuntimeError("boom")
+        return comment
+
+    monkeypatch.setattr(twin_module, "_add_comment_record", write_then_crash)
+    with pytest.raises(RuntimeError, match="boom"):
+        await env.run(
+            """
+            mutation($id: ID!) {
+              a: addComment(input: {subjectId: $id, body: "kept"}) { clientMutationId }
+              b: addComment(input: {subjectId: $id, body: "crash"}) { clientMutationId }
+            }
+            """,
+            id=issue["node_id"],
+        )
+    assert not env.conn.in_transaction
+    with pytest.raises(sqlite3.OperationalError, match="no such savepoint"):
+        env.conn.execute("RELEASE github_graphql")
+    comments = await env.rest("GET", "/issues/1/comments")
+    assert [comment["body"] for comment in comments] == ["kept"]
+
+
 async def test_mistake_anywhere_stops_the_mutation(env: Env) -> None:
     issue = await env.rest("GET", "/issues/1")
     payload = await env.run(
@@ -622,6 +653,25 @@ async def test_paging_mistakes(env: Env, issues: str, error_type: str | None) ->
     assert error["path"] == ["repository", "issues"]
 
 
+async def test_nested_connections_are_checked_once(env: Env) -> None:
+    # Walking a page's fields twice doubles the work at every skipped level.
+    inner = "id"
+    for _ in range(11):
+        inner = f"repository {{ issues {{ totalCount nodes @skip(if: true) {{ {inner} }} }} }}"
+    data = await env.data(_in_repo(f"issue(number: 1) {{ {inner} }}"))
+    assert data["repository"]["issue"]["repository"]["issues"] == {"totalCount": 2}
+
+
+async def test_paging_looks_through_aliases_and_fragments(env: Env) -> None:
+    fine = await env.data(
+        _in_repo("issues { count: totalCount ...C nodes @skip(if: true) { id } }")
+        + " fragment C on IssueConnection { totalCount }"
+    )
+    assert fine["repository"]["issues"] == {"count": 2, "totalCount": 2}
+    bad = await env.run(_in_repo("issues { totalCount: nodes { id } }"))
+    assert bad["errors"][0]["type"] == "MISSING_PAGINATION_BOUNDARIES"
+
+
 async def test_variable_types_are_checked(env: Env) -> None:
     query = "query($n: Int) " + _in_repo("issue(number: $n) { id }")
     payload = await env.run(query, n=1)
@@ -656,6 +706,10 @@ async def test_body_must_be_an_object(env: Env) -> None:
         {},
         {"query": 1},
         {"query": "{ viewer { login } }", "variables": [1]},
+        {"query": "{ viewer { login } }", "variables": []},
+        {"query": "{ viewer { login } }", "variables": False},
+        {"query": "{ viewer { login } }", "variables": 0},
+        {"query": "{ viewer { login } }", "variables": ""},
         {"query": "{ viewer { login } }", "operationName": 1},
     ],
 )
