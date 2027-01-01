@@ -4,6 +4,23 @@ Thank you for helping improve VeriTwin! Contributions of new SaaS twins, chaos
 rules, scenario packs, inspector UI improvements, docs, and bug fixes are all
 welcome.
 
+## Claiming an Issue
+
+Before starting work on an issue, comment `/assign` on its own line to claim it
+(you can include a short intro above or below it, just keep `/assign` alone on
+its line):
+
+```text
+/assign
+```
+
+- `/assign` only works on open, unassigned issues (mentions inside `>` quotes or
+  fenced code blocks are ignored).
+- If you can no longer work on an issue, comment `/unassign` on its own line so
+  someone else can pick it up.
+- Please finish your current issue before claiming another so more contributors
+  get a chance to participate.
+
 ## Developer Setup
 
 ### Prerequisites
