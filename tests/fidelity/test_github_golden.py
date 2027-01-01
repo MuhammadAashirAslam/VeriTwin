@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import uuid
 from pathlib import Path
@@ -289,3 +291,164 @@ def test_github_non_empty_pr_reviews_list_matches_golden_review_shape(tmp_path: 
     type_mismatches = [p for p in problems if p.startswith("type ")]
     assert not type_mismatches, f"Review list type mismatches: {type_mismatches}"
     assert coverage >= 90.0, f"Review list shape coverage too low: {coverage:.1f}% ({problems})"
+
+
+def _offline_client(tmp_path: Path) -> TestClient:
+    config = ServerConfig(
+        db_path=tmp_path / "state.db",
+        store_dir=tmp_path / "snapshots",
+        twins=("github",),
+        use_default_seeds=True,
+    )
+    return TestClient(create_app(config=config))
+
+
+_AUTH = {"Authorization": "Bearer actor:fidelity"}
+
+
+def _b64(text: str) -> str:
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def _git_blob_sha(text: str) -> str:
+    raw = text.encode("utf-8")
+    return hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+
+
+def test_github_pagination_filtering_and_sorting_offline(tmp_path: Path) -> None:
+    with _offline_client(tmp_path) as client:
+        for index in range(3):
+            created = client.post(
+                f"{_BASE_PREFIX}{_ISSUE_REPO}/issues",
+                json={"title": f"Paging issue {index}"},
+                headers=_AUTH,
+            )
+            assert created.status_code == 201
+
+        # Five open issues in total, so page 2 of 3 has first and prev but no next.
+        second = client.get(f"{_BASE_PREFIX}{_ISSUE_REPO}/issues?per_page=3&page=2", headers=_AUTH)
+        assert second.status_code == 200
+        assert len(second.json()) == 2
+        link = second.headers["Link"]
+        assert 'rel="prev"' in link
+        assert 'rel="first"' in link
+        assert 'rel="next"' not in link
+
+        too_big = client.get(f"{_BASE_PREFIX}{_ISSUE_REPO}/issues?per_page=101", headers=_AUTH)
+        assert too_big.status_code == 422
+
+        for sort_key in ("updated", "comments"):
+            sorted_resp = client.get(
+                f"{_BASE_PREFIX}{_ISSUE_REPO}/issues?sort={sort_key}", headers=_AUTH
+            )
+            assert sorted_resp.status_code == 200, sort_key
+
+        ascending = client.get(
+            f"{_BASE_PREFIX}{_ISSUE_REPO}/issues?direction=asc", headers=_AUTH
+        ).json()
+        descending = client.get(
+            f"{_BASE_PREFIX}{_ISSUE_REPO}/issues?direction=desc", headers=_AUTH
+        ).json()
+        assert [item["number"] for item in ascending] == list(
+            reversed([item["number"] for item in descending])
+        )
+
+        closed = client.patch(
+            f"{_BASE_PREFIX}{_ISSUE_REPO}/issues/42", json={"state": "closed"}, headers=_AUTH
+        )
+        assert closed.status_code == 200
+        closed_only = client.get(f"{_BASE_PREFIX}{_ISSUE_REPO}/issues?state=closed", headers=_AUTH)
+        assert [item["state"] for item in closed_only.json()] == ["closed"]
+        everything = client.get(f"{_BASE_PREFIX}{_ISSUE_REPO}/issues?state=all", headers=_AUTH)
+        assert len(everything.json()) > len(closed_only.json())
+
+
+def test_github_pr_merge_state_machine_offline(tmp_path: Path) -> None:
+    with _offline_client(tmp_path) as client:
+        merged = client.put(f"{_BASE_PREFIX}{_PR_REPO}/pulls/{_READY_PR}/merge", headers=_AUTH)
+        assert merged.status_code == 200
+
+        double_merge = client.put(
+            f"{_BASE_PREFIX}{_PR_REPO}/pulls/{_READY_PR}/merge", headers=_AUTH
+        )
+        assert double_merge.status_code == 405
+
+        closed_without_merge = client.patch(
+            f"{_BASE_PREFIX}{_PR_REPO}/pulls/{_DRAFT_PR}",
+            json={"state": "closed"},
+            headers=_AUTH,
+        )
+        assert closed_without_merge.status_code == 200
+        merge_closed = client.put(
+            f"{_BASE_PREFIX}{_PR_REPO}/pulls/{_DRAFT_PR}/merge", headers=_AUTH
+        )
+        assert merge_closed.status_code == 405
+
+        reopen_merged = client.patch(
+            f"{_BASE_PREFIX}{_PR_REPO}/pulls/{_READY_PR}",
+            json={"state": "open"},
+            headers=_AUTH,
+        )
+        assert reopen_merged.status_code == 422
+
+
+def test_github_pr_comments_and_repository_contents_offline(tmp_path: Path) -> None:
+    with _offline_client(tmp_path) as client:
+        posted = client.post(
+            f"{_BASE_PREFIX}{_PR_REPO}/pulls/{_READY_PR}/comments",
+            json={"body": "Please re-check the retry backoff.", "path": "worker.py", "line": 12},
+            headers=_AUTH,
+        )
+        assert posted.status_code == 201
+        listed = client.get(f"{_BASE_PREFIX}{_PR_REPO}/pulls/{_READY_PR}/comments", headers=_AUTH)
+        assert listed.status_code == 200
+        assert [item["path"] for item in listed.json()] == ["worker.py"]
+
+        root = client.get(f"{_BASE_PREFIX}{_ISSUE_REPO}/contents", headers=_AUTH)
+        assert root.status_code == 200
+
+        text_v1 = "# Runbook\n\nStep 1: verify the charge.\n"
+        created = client.put(
+            f"{_BASE_PREFIX}{_ISSUE_REPO}/contents/docs/runbook.md",
+            json={"message": "Add runbook", "content": _b64(text_v1)},
+            headers=_AUTH,
+        )
+        assert created.status_code == 201
+        sha_v1 = _git_blob_sha(text_v1)
+        assert created.json()["content"]["sha"] == sha_v1
+
+        fetched = client.get(f"{_BASE_PREFIX}{_ISSUE_REPO}/contents/docs/runbook.md", headers=_AUTH)
+        assert fetched.status_code == 200
+        assert base64.b64decode(fetched.json()["content"]).decode("utf-8") == text_v1
+
+        stale = client.put(
+            f"{_BASE_PREFIX}{_ISSUE_REPO}/contents/docs/runbook.md",
+            json={"message": "Update runbook", "content": _b64("v2\n"), "sha": "0" * 40},
+            headers=_AUTH,
+        )
+        assert stale.status_code == 409
+
+        text_v2 = "# Runbook\n\nStep 2: reuse the idempotency key.\n"
+        updated = client.put(
+            f"{_BASE_PREFIX}{_ISSUE_REPO}/contents/docs/runbook.md",
+            json={"message": "Update runbook", "content": _b64(text_v2), "sha": sha_v1},
+            headers=_AUTH,
+        )
+        assert updated.status_code == 200
+        assert updated.json()["content"]["sha"] == _git_blob_sha(text_v2)
+
+        tree = client.get(f"{_BASE_PREFIX}{_ISSUE_REPO}/git/trees/main?recursive=1", headers=_AUTH)
+        assert tree.status_code == 200
+        paths = [entry["path"] for entry in tree.json()["tree"]]
+        assert "docs/runbook.md" in paths
+
+        raw = client.get(f"{_BASE_PREFIX}/raw/acme/support/main/docs/runbook.md", headers=_AUTH)
+        assert raw.status_code == 200
+        assert raw.text == text_v2
+
+
+def test_github_absent_issue_delete_is_a_real_404(tmp_path: Path) -> None:
+    with _offline_client(tmp_path) as client:
+        removed = client.delete(f"{_BASE_PREFIX}{_ISSUE_REPO}/issues/42", headers=_AUTH)
+        assert removed.status_code == 404
+        assert "DELETE" in removed.json()["message"]
