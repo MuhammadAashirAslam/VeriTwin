@@ -114,6 +114,21 @@ CREATE TABLE IF NOT EXISTS github_pr_reviews (
 CREATE INDEX IF NOT EXISTS idx_github_pr_reviews_pr
     ON github_pr_reviews (pr_id);
 
+-- Inline comments. The author and pull request come from the parent review.
+CREATE TABLE IF NOT EXISTS github_pr_review_comments (
+    id INTEGER PRIMARY KEY,
+    review_id INTEGER NOT NULL REFERENCES github_pr_reviews (id) ON DELETE CASCADE,
+    path TEXT,
+    line INTEGER,
+    position INTEGER,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_pr_review_comments_review
+    ON github_pr_review_comments (review_id);
+
 CREATE TABLE IF NOT EXISTS github_repo_files (
     id INTEGER PRIMARY KEY,
     repo_id INTEGER NOT NULL REFERENCES github_repos (id) ON DELETE CASCADE,

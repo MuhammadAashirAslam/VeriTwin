@@ -5,6 +5,19 @@ All notable changes to VeriTwin are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- GitHub twin: `GET /pulls/{pull_number}/reviews/{review_id}` and
+  `PUT /pulls/{pull_number}/reviews/{review_id}/dismissals`.
+
+### Changed
+
+- GitHub twin: inline `comments` sent with a review are validated, stored, and
+  returned by `GET /pulls/{pull_number}/comments`. That list no longer includes
+  review bodies, which matches GitHub.
+
 ## [0.1.0] - 2026-12-30
 
 Initial open-source Phase 1 release of VeriTwin: local-first, SQLite-backed
