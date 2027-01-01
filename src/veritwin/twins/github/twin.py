@@ -287,15 +287,28 @@ def _fetch_pr_labels(
 
 
 def _next_comment_id(conn: sqlite3.Connection) -> int:
-    """Allocate the next comment id from the counter shared by issues and pull requests."""
-    row = conn.execute(
-        "SELECT MAX(id) FROM ("
-        "SELECT MAX(id) AS id FROM github_issue_comments "
-        "UNION ALL "
-        "SELECT MAX(id) AS id FROM github_pr_issue_comments"
-        ")"
-    ).fetchone()
-    return int(row[0] or 0) + 1
+    """Allocate the next comment id from the counter shared by issues and pull requests.
+
+    The high-water mark is persisted in ``_vt_github_comment_seq`` so deleting the newest comment
+    cannot hand its id to the next one; ``_vt_`` tables are ignored by snapshots and diffs.
+    """
+    row = conn.execute("SELECT next_id FROM _vt_github_comment_seq WHERE id = 1").fetchone()
+    if row is None:
+        max_row = conn.execute(
+            "SELECT MAX(id) FROM ("
+            "SELECT MAX(id) AS id FROM github_issue_comments "
+            "UNION ALL "
+            "SELECT MAX(id) AS id FROM github_pr_issue_comments"
+            ")"
+        ).fetchone()
+        next_id = int(max_row[0] or 0) + 1
+        conn.execute(
+            "INSERT INTO _vt_github_comment_seq (id, next_id) VALUES (1, ?)", (next_id + 1,)
+        )
+        return next_id
+    next_id = int(row[0])
+    conn.execute("UPDATE _vt_github_comment_seq SET next_id = ? WHERE id = 1", (next_id + 1,))
+    return next_id
 
 
 def _pr_issue_comments_count(conn: sqlite3.Connection, pr_id: int) -> int:
@@ -1335,9 +1348,9 @@ def _mirror_comment_to_issue_if_exists(
         return
     issue_id = int(issue_row["id"])
     conn.execute(
-        "INSERT INTO github_issue_comments (issue_id, author, body, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (issue_id, actor, body, now, now),
+        "INSERT INTO github_issue_comments (id, issue_id, author, body, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (_next_comment_id(conn), issue_id, actor, body, now, now),
     )
     conn.execute("UPDATE github_issues SET updated_at = ? WHERE id = ?", (now, issue_id))
 
@@ -2417,7 +2430,7 @@ class GitHubTwin(BaseTwin):
                 )
                 conn.execute(f"DELETE FROM {table} WHERE id = ?", (comment_num,))
                 conn.commit()
-                return Response(status_code=204)
+                return Response(status_code=204, headers=github_headers())
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
@@ -2474,14 +2487,11 @@ class GitHubTwin(BaseTwin):
                         reverse=reverse,
                     )
                 else:
-                    items.sort(
-                        key=lambda m: (
-                            m["due_on"] is None,
-                            str(m["due_on"] or ""),
-                            int(m["number"]),
-                        ),
-                        reverse=reverse,
-                    )
+                    dated = [m for m in items if m["due_on"] is not None]
+                    undated = [m for m in items if m["due_on"] is None]
+                    dated.sort(key=lambda m: (str(m["due_on"]), int(m["number"])), reverse=reverse)
+                    undated.sort(key=lambda m: int(m["number"]), reverse=reverse)
+                    items = [*dated, *undated]
                 total = len(items)
                 start = (page_num - 1) * per_page_num
                 page_items = items[start : start + per_page_num]
@@ -2572,7 +2582,7 @@ class GitHubTwin(BaseTwin):
                     (repo_id, number),
                 )
                 conn.commit()
-                return Response(status_code=204)
+                return Response(status_code=204, headers=github_headers())
             except GitHubAPIError as exc:
                 return _error_response(exc)
 

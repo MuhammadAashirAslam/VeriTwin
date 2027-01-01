@@ -806,6 +806,7 @@ __all__ = [
     "serialize_comment",
     "serialize_issue",
     "serialize_label",
+    "serialize_milestone",
     "serialize_pr_as_issue",
     "serialize_pr_comment",
     "serialize_pull_request",

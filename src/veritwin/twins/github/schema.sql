@@ -24,6 +24,11 @@ CREATE TABLE IF NOT EXISTS github_labels (
     UNIQUE (repo_id, name)
 );
 
+CREATE TABLE IF NOT EXISTS _vt_github_comment_seq (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    next_id INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS github_milestones (
     id INTEGER PRIMARY KEY,
     repo_id INTEGER NOT NULL REFERENCES github_repos (id) ON DELETE CASCADE,
