@@ -281,6 +281,18 @@ def _fetch_pr_labels(
     return [serialize_label(r, repo_full_name=repo_full_name) for r in rows]
 
 
+def _next_comment_id(conn: sqlite3.Connection) -> int:
+    """Allocate the next comment id from the counter shared by issues and pull requests."""
+    row = conn.execute(
+        "SELECT MAX(id) FROM ("
+        "SELECT MAX(id) AS id FROM github_issue_comments "
+        "UNION ALL "
+        "SELECT MAX(id) AS id FROM github_pr_issue_comments"
+        ")"
+    ).fetchone()
+    return int(row[0] or 0) + 1
+
+
 def _pr_issue_comments_count(conn: sqlite3.Connection, pr_id: int) -> int:
     return int(
         conn.execute(
@@ -348,6 +360,7 @@ def _serialize_pr_row(
         pr_row,
         repo_full_name=repo_full_name,
         repo_payload=serialize_repo(repo_row),
+        labels=_fetch_pr_labels(conn, pr_id, repo_full_name=repo_full_name),
         comments_count=comments_count,
         review_comments_count=review_comments_count,
     )
@@ -720,15 +733,16 @@ def _create_issue_comment_record(
     issue_row = _require_issue(conn, repo_id, issue_number)
     issue_id = int(issue_row["id"])
     now = utc_now_iso()
-    cursor = conn.execute(
-        "INSERT INTO github_issue_comments (issue_id, author, body, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (issue_id, actor, raw_body, now, now),
+    comment_id = _next_comment_id(conn)
+    conn.execute(
+        "INSERT INTO github_issue_comments (id, issue_id, author, body, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (comment_id, issue_id, actor, raw_body, now, now),
     )
     conn.execute("UPDATE github_issues SET updated_at = ? WHERE id = ?", (now, issue_id))
     comment_row = conn.execute(
         "SELECT * FROM github_issue_comments WHERE id = ?",
-        (cursor.lastrowid,),
+        (comment_id,),
     ).fetchone()
     return serialize_comment(
         comment_row,
@@ -747,15 +761,16 @@ def _create_pr_issue_comment_record(
     raw_body = _require_comment_body(payload)
     pr_id = int(pr_row["id"])
     now = utc_now_iso()
-    cursor = conn.execute(
-        "INSERT INTO github_pr_issue_comments (pr_id, author, body, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (pr_id, actor, raw_body, now, now),
+    comment_id = _next_comment_id(conn)
+    conn.execute(
+        "INSERT INTO github_pr_issue_comments (id, pr_id, author, body, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (comment_id, pr_id, actor, raw_body, now, now),
     )
     conn.execute("UPDATE github_pull_requests SET updated_at = ? WHERE id = ?", (now, pr_id))
     comment_row = conn.execute(
         "SELECT * FROM github_pr_issue_comments WHERE id = ?",
-        (cursor.lastrowid,),
+        (comment_id,),
     ).fetchone()
     return serialize_comment(
         comment_row,
@@ -2059,6 +2074,13 @@ class GitHubTwin(BaseTwin):
                     "WHERE c.id = ? AND i.repo_id = ?",
                     (comment_num, int(repo_row["id"])),
                 ).fetchone()
+                if row is None:
+                    row = conn.execute(
+                        "SELECT c.*, p.number AS issue_number FROM github_pr_issue_comments c "
+                        "JOIN github_pull_requests p ON p.id = c.pr_id "
+                        "WHERE c.id = ? AND p.repo_id = ?",
+                        (comment_num, int(repo_row["id"])),
+                    ).fetchone()
                 if row is None:
                     raise GitHubAPIError(404, "Not Found")
                 return _json_response(

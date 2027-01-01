@@ -499,6 +499,7 @@ def serialize_pull_request(
     *,
     repo_full_name: str,
     repo_payload: dict[str, Any] | None = None,
+    labels: list[dict[str, Any]] | None = None,
     comments_count: int = 0,
     review_comments_count: int = 0,
 ) -> dict[str, Any]:
@@ -565,7 +566,7 @@ def serialize_pull_request(
         "title": str(row["title"]),
         "user": _user_obj(str(row["author"])),
         "body": str(row["body"]),
-        "labels": [],
+        "labels": labels if labels is not None else [],
         "milestone": None,
         "created_at": str(row["created_at"]),
         "updated_at": updated_at,

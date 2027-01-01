@@ -912,6 +912,28 @@ async def test_github_pr_issue_writes_without_shadow_issue(
     pr_view = await client.get(f"/github/repos/acme/support/pulls/{pr_num}")
     assert pr_view.status_code == 200
     assert pr_view.json()["comments"] == 1
+    assert [label["name"] for label in pr_view.json()["labels"]] == ["bug"]
+
+    # PUT with an empty list clears the labels; a label name that does not exist is a 404.
+    cleared = await client.put(
+        f"/github/repos/acme/support/issues/{pr_num}/labels",
+        json={"labels": []},
+        headers=auth,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json() == []
+    unknown_label = await client.delete(
+        f"/github/repos/acme/support/issues/{pr_num}/labels/does-not-exist",
+        headers=auth,
+    )
+    assert unknown_label.status_code == 404
+
+    blank_comment = await client.post(
+        f"/github/repos/acme/support/issues/{pr_num}/comments",
+        json={"body": "   "},
+        headers=auth,
+    )
+    assert blank_comment.status_code == 422
 
     # No shadow issue row was created for the PR.
     issues_after = int(conn.execute("SELECT COUNT(*) FROM github_issues").fetchone()[0])
@@ -923,3 +945,54 @@ async def test_github_pr_issue_writes_without_shadow_issue(
         headers=auth,
     )
     assert missing.status_code == 404
+
+
+async def test_github_pr_comment_ids_share_the_issue_comment_counter(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+
+    issue = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Issue with a comment"},
+        headers=auth,
+    )
+    assert issue.status_code == 201
+    issue_num = int(issue.json()["number"])
+    issue_comment = await client.post(
+        f"/github/repos/acme/support/issues/{issue_num}/comments",
+        json={"body": "On the issue"},
+        headers=auth,
+    )
+    assert issue_comment.status_code == 201
+
+    pr = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "PR with a comment", "head": "feat/comment-ids"},
+        headers=auth,
+    )
+    assert pr.status_code == 201
+    pr_num = int(pr.json()["number"])
+    pr_comment = await client.post(
+        f"/github/repos/acme/support/issues/{pr_num}/comments",
+        json={"body": "On the pull request"},
+        headers=auth,
+    )
+    assert pr_comment.status_code == 201
+
+    # One counter across both tables: the ids differ and each one resolves to its own comment.
+    assert pr_comment.json()["id"] != issue_comment.json()["id"]
+
+    fetched_issue = await client.get(
+        f"/github/repos/acme/support/issues/comments/{issue_comment.json()['id']}"
+    )
+    assert fetched_issue.status_code == 200
+    assert fetched_issue.json()["body"] == "On the issue"
+
+    fetched_pr = await client.get(
+        f"/github/repos/acme/support/issues/comments/{pr_comment.json()['id']}"
+    )
+    assert fetched_pr.status_code == 200
+    assert fetched_pr.json()["body"] == "On the pull request"
+    assert fetched_pr.json()["issue_url"].endswith(f"/issues/{pr_num}")
