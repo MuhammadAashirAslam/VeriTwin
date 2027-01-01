@@ -1709,7 +1709,7 @@ class GitHubTwin(BaseTwin):
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
-        @router.patch("/repos/{owner}/{repo}/labels/{name}")
+        @router.patch("/repos/{owner}/{repo}/labels/{name:path}")
         async def update_label(owner: str, repo: str, name: str, request: Request) -> JSONResponse:
             try:
                 resolve_github_actor(request.headers.get("authorization"), required=True)

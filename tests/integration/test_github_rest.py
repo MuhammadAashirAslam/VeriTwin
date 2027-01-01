@@ -764,3 +764,21 @@ async def test_label_color_validation_and_patch_endpoint(github_env: GitHubClien
     )
     assert cleared.status_code == 200
     assert cleared.json()["description"] is None
+
+    renamed_slash = await client.patch(
+        "/github/repos/acme/support/labels/hex-ok",
+        json={"new_name": "type/bug"},
+        headers=auth,
+    )
+    assert renamed_slash.status_code == 200
+    assert renamed_slash.json()["url"].endswith("/labels/type%2Fbug")
+
+    patched_slash = await client.patch(
+        "/github/repos/acme/support/labels/type%2Fbug",
+        json={"color": "0000ff", "description": "Slashed label"},
+        headers=auth,
+    )
+    assert patched_slash.status_code == 200
+    assert patched_slash.json()["name"] == "type/bug"
+    assert patched_slash.json()["color"] == "0000ff"
+    assert patched_slash.json()["description"] == "Slashed label"
