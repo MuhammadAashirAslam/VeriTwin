@@ -14,18 +14,21 @@ mandatory network dependency to default ``pytest`` runs::
 
     schemathesis = pytest.importorskip("schemathesis")
 
-    def test_twin_openapi_smoke(twin, fixture) -> None:
-        conn = sqlite3.connect(":memory:")
+    def _build_smoke_schema(twin, fixture):
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
         twin.initialize(conn, fixture)
         router = twin.build_router(lambda: conn)
         attach_fidelity_fallback(router, twin, StubTelemetryStore())
         app = FastAPI()
         app.include_router(router, prefix=twin.meta.mount_prefix)
+        return schemathesis.openapi.from_asgi("/openapi.json", app)
 
-        schema = schemathesis.openapi.from_asgi("/openapi.json", app)
-        for case in schema.get_all_tests():
-            response = case.call_asgi()
-            case.validate_response(response)
+    schema = _build_smoke_schema(twin, fixture)
+
+    @schema.parametrize()
+    def test_twin_openapi_smoke(case) -> None:
+        response = case.call_asgi()
+        case.validate_response(response)
 """
 
 from __future__ import annotations
@@ -192,7 +195,7 @@ def check_absent_paths(
     *,
     headers: Mapping[str, str] | None = None,
 ) -> None:
-    """Verify every entry in ``twin.absent_paths()`` returns HTTP 404 with fidelity fallback."""
+    """Verify every entry in ``twin.absent_paths()`` returns HTTP 404 via fidelity fallback."""
     meta = twin.meta
     entries = twin.absent_paths()
     if not entries:
@@ -200,17 +203,25 @@ def check_absent_paths(
             f"Twin {meta.name!r} declared no absent_paths() entries for check_absent_paths."
         )
 
-    client, _ = _build_mounted_client(twin, meta, conn)
+    client, telemetry = _build_mounted_client(twin, meta, conn)
     req_headers = dict(headers) if headers is not None else {}
     for method_pat, path_pat, _reason in entries:
+        before_absent = telemetry.report(meta.name)["absent_hits"]
         method = _materialize_probe_method(method_pat)
         sub_path = _materialize_probe_path(path_pat)
         url = _join_mount_path(meta.mount_prefix, sub_path)
         response = client.request(method, url, headers=req_headers)
-        if response.status_code != 404:
+        absent_header = response.headers.get("X-VeriTwin-Absent", "")
+        after_absent = telemetry.report(meta.name)["absent_hits"]
+        if (
+            response.status_code != 404
+            or absent_header.lower() != "true"
+            or after_absent <= before_absent
+        ):
             raise ConformanceError(
                 f"Twin {meta.name!r} absent path {method_pat} {path_pat!r} (probed at "
-                f"{method} {url}) returned HTTP {response.status_code}, expected 404."
+                f"{method} {url}) returned HTTP {response.status_code} with "
+                f"X-VeriTwin-Absent={absent_header!r}, expected 404 from fidelity fallback."
             )
 
 
@@ -220,7 +231,7 @@ def check_declared_stubs(
     *,
     headers: Mapping[str, str] | None = None,
 ) -> None:
-    """Verify every entry in ``twin.declared_stubs()`` responds loudly with ``X-Twin-Stub``."""
+    """Verify every entry in ``twin.declared_stubs()`` responds loudly as a planned stub."""
     meta = twin.meta
     entries = twin.declared_stubs()
     if not entries:
@@ -228,19 +239,27 @@ def check_declared_stubs(
             f"Twin {meta.name!r} declared no declared_stubs() entries for check_declared_stubs."
         )
 
-    client, _ = _build_mounted_client(twin, meta, conn)
+    client, telemetry = _build_mounted_client(twin, meta, conn)
     req_headers = dict(headers) if headers is not None else {}
     for method_pat, path_pat, _reason in entries:
+        before_declared = telemetry.report(meta.name)["declared_hits"]
         method = _materialize_probe_method(method_pat)
         sub_path = _materialize_probe_path(path_pat)
         url = _join_mount_path(meta.mount_prefix, sub_path)
         response = client.request(method, url, headers=req_headers)
         stub_header = response.headers.get("X-Twin-Stub", "")
-        if stub_header.lower() != "true":
+        after_declared = telemetry.report(meta.name)["declared_hits"]
+        try:
+            payload = response.json()
+        except Exception:
+            payload = None
+        is_planned = isinstance(payload, Mapping) and payload.get("_twin_planned") is True
+        if stub_header.lower() != "true" or not is_planned or after_declared <= before_declared:
             raise ConformanceError(
                 f"Twin {meta.name!r} declared stub {method_pat} {path_pat!r} (probed at "
-                f"{method} {url}) returned status {response.status_code} without loud "
-                f"X-Twin-Stub: true header (got {stub_header!r})."
+                f"{method} {url}) did not respond as a planned stub with X-Twin-Stub: true "
+                f"and _twin_planned=True (status={response.status_code}, "
+                f"X-Twin-Stub={stub_header!r})."
             )
 
 

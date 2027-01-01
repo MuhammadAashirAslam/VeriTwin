@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, HTTPException, Response
+from fastapi.responses import JSONResponse
 
 from veritwin.core.contracts import BaseTwin, MCPToolSpec, TwinMeta
 from veritwin.twins._conformance.suite import (
@@ -293,9 +294,30 @@ def test_optional_checks_raise_clear_conformance_errors_on_failures() -> None:
         def absent_paths(self) -> tuple[tuple[str, str, str], ...]:
             return (("GET", "/items", "Should be absent"),)
 
-    with pytest.raises(ConformanceError, match="returned HTTP 200, expected 404"):
+    with pytest.raises(ConformanceError, match="returned HTTP 200"):
         assert_twin_conforms(
             _ImplementedAbsentPathTwin(),
+            verify_absent_paths=True,
+            auth_headers={"Authorization": "Bearer valid_widget_token"},
+        )
+
+    # 1b. absent_paths fails when an implemented route returns a normal 404 without fallback header
+    class _Regular404AbsentPathTwin(_FullContractWidgetTwin):
+        def absent_paths(self) -> tuple[tuple[str, str, str], ...]:
+            return (("GET", "/items/*", "Should be handled by absent fallback"),)
+
+        def build_router(self, get_conn: Callable[[], sqlite3.Connection]) -> APIRouter:
+            router = super().build_router(get_conn)
+
+            @router.get("/items/{item_id}")
+            def get_item(item_id: str) -> dict[str, Any]:
+                raise HTTPException(status_code=404, detail=f"Item {item_id} not found")
+
+            return router
+
+    with pytest.raises(ConformanceError, match="expected 404 from fidelity fallback"):
+        assert_twin_conforms(
+            _Regular404AbsentPathTwin(),
             verify_absent_paths=True,
             auth_headers={"Authorization": "Bearer valid_widget_token"},
         )
@@ -305,9 +327,34 @@ def test_optional_checks_raise_clear_conformance_errors_on_failures() -> None:
         def declared_stubs(self) -> tuple[tuple[str, str, str], ...]:
             return (("GET", "/items", "Claimed stub but implemented silently"),)
 
-    with pytest.raises(ConformanceError, match="without loud X-Twin-Stub: true header"):
+    with pytest.raises(ConformanceError, match="did not respond as a planned stub"):
         assert_twin_conforms(
             _SilentFake200StubTwin(),
+            verify_declared_stubs=True,
+            auth_headers={"Authorization": "Bearer valid_widget_token"},
+        )
+
+    # 2b. declared_stubs fails when route hits an unplanned stub (_twin_planned=False)
+    class _UnplannedStubPatternTwin(_FullContractWidgetTwin):
+        def declared_stubs(self) -> tuple[tuple[str, str, str], ...]:
+            return (("POST", "/items/export", "Export stub"),)
+
+        def build_router(self, get_conn: Callable[[], sqlite3.Connection]) -> APIRouter:
+            router = super().build_router(get_conn)
+
+            @router.post("/items/export")
+            def fake_unplanned_stub() -> JSONResponse:
+                return JSONResponse(
+                    content={"_twin_stub": True, "_twin_planned": False},
+                    status_code=200,
+                    headers={"X-Twin-Stub": "true"},
+                )
+
+            return router
+
+    with pytest.raises(ConformanceError, match="did not respond as a planned stub"):
+        assert_twin_conforms(
+            _UnplannedStubPatternTwin(),
             verify_declared_stubs=True,
             auth_headers={"Authorization": "Bearer valid_widget_token"},
         )
