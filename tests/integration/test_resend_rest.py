@@ -93,6 +93,83 @@ async def test_send_email_validates_payload_and_returns_detail(
 
 
 @pytest.mark.asyncio
+async def test_sender_and_reply_to_accept_display_names(
+    resend_client: tuple[AsyncClient, sqlite3.Connection],
+) -> None:
+    client, _ = resend_client
+    payload = {
+        **VALID_EMAIL,
+        "from": "Acme <noreply@acme.test>",
+        "reply_to": "Support <help@acme.test>",
+    }
+
+    response = await client.post("/resend/emails", headers=AUTH, json=payload)
+
+    assert response.status_code == 200
+    assert response.json()["from"] == "Acme <noreply@acme.test>"
+    assert response.json()["reply_to"] == ["Support <help@acme.test>"]
+
+    invalid = await client.post(
+        "/resend/emails",
+        headers=AUTH,
+        json={**payload, "from": "Acme <not-an-email>"},
+    )
+    assert invalid.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("route", "payload"),
+    [
+        ("/resend/emails", VALID_EMAIL),
+        ("/resend/emails/batch", [VALID_EMAIL]),
+    ],
+)
+@pytest.mark.parametrize("idempotency_key", ["", "   ", "x" * 257])
+async def test_invalid_idempotency_keys_return_400(
+    resend_client: tuple[AsyncClient, sqlite3.Connection],
+    route: str,
+    payload: dict[str, str] | list[dict[str, str]],
+    idempotency_key: str,
+) -> None:
+    client, _ = resend_client
+
+    response = await client.post(
+        route,
+        headers={**AUTH, "Idempotency-Key": idempotency_key},
+        json=payload,
+    )
+
+    assert response.status_code == 400
+    assert response.json()["name"] == "invalid_idempotency_key"
+
+
+def test_initialize_adds_scheduled_at_to_legacy_email_table() -> None:
+    twin = ResendTwin()
+    conn = sqlite3.connect(":memory:")
+    configure_sqlite_connection(conn)
+    legacy_schema = twin.schema_sql().replace(
+        "    last_event TEXT NOT NULL DEFAULT 'sent',\n    scheduled_at TEXT\n",
+        "    last_event TEXT NOT NULL DEFAULT 'sent'\n",
+    )
+    conn.executescript(legacy_schema)
+
+    legacy_columns = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(resend_emails)").fetchall()
+    }
+    assert "scheduled_at" not in legacy_columns
+
+    twin.initialize(conn)
+    twin.initialize(conn)
+
+    migrated_columns = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(resend_emails)").fetchall()
+    }
+    assert "scheduled_at" in migrated_columns
+    conn.close()
+
+
+@pytest.mark.asyncio
 async def test_idempotency_replays_same_request_and_rejects_changed_payload(
     resend_client: tuple[AsyncClient, sqlite3.Connection],
 ) -> None:
@@ -210,7 +287,7 @@ async def test_batch_send_is_atomic_and_rejects_more_than_100_emails(
     batch = await client.post(
         "/resend/emails/batch",
         headers=AUTH,
-        json={"emails": [VALID_EMAIL, {**VALID_EMAIL, "to": "bob@example.test"}]},
+        json=[VALID_EMAIL, {**VALID_EMAIL, "to": "bob@example.test"}],
     )
     assert batch.status_code == 200
     assert len(batch.json()["data"]) == 2
@@ -218,14 +295,21 @@ async def test_batch_send_is_atomic_and_rejects_more_than_100_emails(
     invalid_batch = await client.post(
         "/resend/emails/batch",
         headers=AUTH,
-        json={"emails": [VALID_EMAIL, {**VALID_EMAIL, "to": "invalid"}]},
+        json=[VALID_EMAIL, {**VALID_EMAIL, "to": "invalid"}],
     )
     assert invalid_batch.status_code == 422
     assert conn.execute("SELECT COUNT(*) FROM resend_emails").fetchone()[0] == 3
 
+    wrapped_batch = await client.post(
+        "/resend/emails/batch",
+        headers=AUTH,
+        json={"emails": [VALID_EMAIL]},
+    )
+    assert wrapped_batch.status_code == 422
+
     oversized = await client.post(
         "/resend/emails/batch",
         headers=AUTH,
-        json={"emails": [VALID_EMAIL] * 101},
+        json=[VALID_EMAIL] * 101,
     )
     assert oversized.status_code == 422

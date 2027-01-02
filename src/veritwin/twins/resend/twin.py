@@ -107,11 +107,33 @@ def _authorize_email_request(request: Request, conn: sqlite3.Connection) -> JSON
     return None
 
 
-def _valid_email(value: Any) -> bool:
-    return (
-        isinstance(value, str)
-        and re.fullmatch(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+", value) is not None
-    )
+def _validated_idempotency_key(request: Request) -> tuple[str | None, JSONResponse | None]:
+    key = request.headers.get("idempotency-key")
+    if key is None:
+        return None, None
+    if not key.strip() or len(key) > 256:
+        return None, _error_response(
+            400,
+            "invalid_idempotency_key",
+            "Idempotency-Key must be non-empty and at most 256 characters.",
+        )
+    return key.strip(), None
+
+
+def _valid_email(value: Any, *, allow_display_name: bool = False) -> bool:
+    if not isinstance(value, str):
+        return False
+
+    email = value
+    if "<" in value or ">" in value:
+        if not allow_display_name:
+            return False
+        match = re.fullmatch(r"\s*(?P<name>[^<>\r\n]+?)\s*<(?P<email>[^<>]+)>\s*", value)
+        if match is None or not match.group("name").strip():
+            return False
+        email = match.group("email").strip()
+
+    return re.fullmatch(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+", email) is not None
 
 
 def _normalize_email_payload(payload: Any) -> tuple[dict[str, Any] | None, JSONResponse | None]:
@@ -120,7 +142,7 @@ def _normalize_email_payload(payload: Any) -> tuple[dict[str, Any] | None, JSONR
 
     sender = payload.get("from")
     recipients = payload.get("to")
-    if not _valid_email(sender):
+    if not _valid_email(sender, allow_display_name=True):
         return None, _error_response(422, "validation_error", "A valid from address is required.")
     if isinstance(recipients, str):
         recipients = [recipients]
@@ -147,7 +169,10 @@ def _normalize_email_payload(payload: Any) -> tuple[dict[str, Any] | None, JSONR
         value = payload.get(field, [])
         if isinstance(value, str):
             value = [value]
-        if not isinstance(value, list) or any(not _valid_email(item) for item in value):
+        allow_display_name = field == "reply_to"
+        if not isinstance(value, list) or any(
+            not _valid_email(item, allow_display_name=allow_display_name) for item in value
+        ):
             return None, _error_response(422, "validation_error", f"Invalid {field} addresses.")
         payload[field] = value
 
@@ -310,6 +335,20 @@ class ResendTwin(BaseTwin):
 
     def schema_sql(self) -> str:
         return _SCHEMA_PATH.read_text(encoding="utf-8")
+
+    def initialize(
+        self,
+        conn: sqlite3.Connection,
+        fixture: dict[str, Any] | None = None,
+    ) -> None:
+        super().initialize(conn)
+        columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(resend_emails)")}
+        if "scheduled_at" not in columns:
+            conn.execute("ALTER TABLE resend_emails ADD COLUMN scheduled_at TEXT")
+            conn.commit()
+        if fixture is not None:
+            self.seed(conn, fixture)
+            conn.commit()
 
     def seed(self, conn: sqlite3.Connection, fixture: dict[str, Any]) -> None:
         now = _utc_now_iso()
@@ -477,6 +516,9 @@ class ResendTwin(BaseTwin):
             auth_error = _authorize_email_request(request, conn)
             if auth_error is not None:
                 return auth_error
+            key, key_error = _validated_idempotency_key(request)
+            if key_error is not None:
+                return key_error
             try:
                 body = await request.json()
             except ValueError:
@@ -486,7 +528,6 @@ class ResendTwin(BaseTwin):
                 return validation_error
             assert payload is not None
 
-            key = request.headers.get("idempotency-key")
             cached = _lookup_idempotency(conn, key, request.method, request.url.path, payload)
             if cached is not None:
                 return cached
@@ -502,13 +543,16 @@ class ResendTwin(BaseTwin):
             auth_error = _authorize_email_request(request, conn)
             if auth_error is not None:
                 return auth_error
+            key, key_error = _validated_idempotency_key(request)
+            if key_error is not None:
+                return key_error
             try:
                 body = await request.json()
             except ValueError:
                 return _error_response(422, "validation_error", "Request body must be valid JSON.")
-            if not isinstance(body, dict) or not isinstance(body.get("emails"), list):
-                return _error_response(422, "validation_error", "emails must be a list.")
-            raw_emails = body["emails"]
+            if not isinstance(body, list):
+                return _error_response(422, "validation_error", "Request body must be an array.")
+            raw_emails = body
             if not 1 <= len(raw_emails) <= 100:
                 return _error_response(
                     422,
@@ -525,7 +569,6 @@ class ResendTwin(BaseTwin):
                 emails.append(email_payload)
 
             normalized_body = {"emails": emails}
-            key = request.headers.get("idempotency-key")
             cached = _lookup_idempotency(
                 conn,
                 key,
