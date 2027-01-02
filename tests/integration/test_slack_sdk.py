@@ -5,7 +5,7 @@ from __future__ import annotations
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -291,3 +291,146 @@ def test_slack_mcp_tools_exposed_on_both_transports_and_share_sqlite_with_rest(
             "Created via MCP slack_post_message",
             "Threaded reply via MCP",
         ]
+
+
+def _slack_api(live_slack: LiveSlackServer, method: str, payload: dict[str, Any]) -> Any:
+    response = httpx.post(
+        live_slack.api_base_url + method,
+        json=payload,
+        headers={"Authorization": "Bearer xoxb-veritwin-local"},
+        timeout=10.0,
+    )
+    assert response.status_code == 200
+    return response.json()
+
+
+def _assert_sdk_error(call: Callable[[], Any], error: str) -> None:
+    with pytest.raises(SlackApiError) as exc_info:
+        call()
+    assert exc_info.value.response.status_code == 200
+    assert exc_info.value.response["ok"] is False
+    assert exc_info.value.response["error"] == error
+
+
+def test_slack_post_message_unknown_user(live_slack: LiveSlackServer) -> None:
+    before = _slack_api(live_slack, "conversations.history", {"channel": "C01GENERAL"})
+
+    for field in ("user", "user_id"):
+        result = _slack_api(
+            live_slack,
+            "chat.postMessage",
+            {"channel": "C01GENERAL", "text": "Unknown author", field: "U99UNKNOWN"},
+        )
+        assert result == {"ok": False, "error": "user_not_found"}
+
+    after = _slack_api(live_slack, "conversations.history", {"channel": "C01GENERAL"})
+    assert after["messages"] == before["messages"]
+
+    posted = _slack_api(
+        live_slack,
+        "chat.postMessage",
+        {"channel": "C01GENERAL", "text": "Hello from Alice", "user": "U01ALICE"},
+    )
+    assert posted["ok"] is True
+    assert _as_dict(posted["message"])["user"] == "U01ALICE"
+
+
+def test_slack_add_reaction_unknown_user(live_slack: LiveSlackServer) -> None:
+    posted = live_slack.client.chat_postMessage(channel="C01GENERAL", text="React to this")
+    ts = str(posted["ts"])
+
+    for field in ("user", "user_id"):
+        result = _slack_api(
+            live_slack,
+            "reactions.add",
+            {
+                "channel": "C01GENERAL",
+                "timestamp": ts,
+                "name": "thumbsup",
+                field: "U99UNKNOWN",
+            },
+        )
+        assert result == {"ok": False, "error": "user_not_found"}
+
+    history = _slack_api(live_slack, "conversations.history", {"channel": "C01GENERAL"})
+    message = next(m for m in _as_list(history["messages"]) if m["ts"] == ts)
+    assert not message.get("reactions")
+
+    valid = _slack_api(
+        live_slack,
+        "reactions.add",
+        {"channel": "C01GENERAL", "timestamp": ts, "name": "thumbsup", "user": "U01ALICE"},
+    )
+    assert valid == {"ok": True}
+
+
+def test_slack_add_reaction_colon_only_name(live_slack: LiveSlackServer) -> None:
+    client = live_slack.client
+    ts = str(client.chat_postMessage(channel="C01GENERAL", text="React to this")["ts"])
+
+    for name in (":", ":::", " ::: "):
+        _assert_sdk_error(
+            lambda name=name: client.reactions_add(channel="C01GENERAL", timestamp=ts, name=name),
+            "invalid_name",
+        )
+
+    history = client.conversations_history(channel="C01GENERAL")
+    message = next(m for m in _as_list(history["messages"]) if m["ts"] == ts)
+    assert not message.get("reactions")
+
+    valid = client.reactions_add(channel="C01GENERAL", timestamp=ts, name=":thumbsup:")
+    assert valid["ok"] is True
+
+
+def test_slack_list_channels_invalid_types(live_slack: LiveSlackServer) -> None:
+    client = live_slack.client
+    for types in ("bogus", ",", "public_channel,bogus"):
+        _assert_sdk_error(
+            lambda types=types: client.conversations_list(types=types),
+            "invalid_types",
+        )
+
+    valid = client.api_call(
+        "conversations.list",
+        http_verb="POST",
+        json={"types": "public_channel,private_channel"},
+    )
+    assert valid["ok"] is True
+    assert {"general", "billing"} <= {ch["name"] for ch in _as_list(valid["channels"])}
+
+    assert client.conversations_list()["ok"] is True
+
+
+def test_slack_post_message_empty_content(live_slack: LiveSlackServer) -> None:
+    before = _slack_api(live_slack, "conversations.history", {"channel": "C01GENERAL"})
+
+    empty_cases: list[dict[str, Any]] = [
+        {"blocks": []},
+        {"attachments": []},
+        {"text": "", "blocks": [], "attachments": []},
+        {"text": "   ", "blocks": []},
+        {},
+    ]
+    for case in empty_cases:
+        result = _slack_api(live_slack, "chat.postMessage", {"channel": "C01GENERAL", **case})
+        assert result == {"ok": False, "error": "no_text"}
+
+    after = _slack_api(live_slack, "conversations.history", {"channel": "C01GENERAL"})
+    assert after["messages"] == before["messages"]
+
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "Blocks only"}}]
+    assert (
+        _slack_api(live_slack, "chat.postMessage", {"channel": "C01GENERAL", "blocks": blocks})[
+            "ok"
+        ]
+        is True
+    )
+    attachments = [{"text": "Attachment only"}]
+    assert (
+        _slack_api(
+            live_slack,
+            "chat.postMessage",
+            {"channel": "C01GENERAL", "blocks": [], "attachments": attachments},
+        )["ok"]
+        is True
+    )

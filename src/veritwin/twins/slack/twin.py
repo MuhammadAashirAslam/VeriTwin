@@ -117,6 +117,14 @@ def _channel_exists(conn: sqlite3.Connection, channel_id: str) -> bool:
     return row is not None
 
 
+def _user_exists(conn: sqlite3.Connection, user_id: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM slack_users WHERE id = ? LIMIT 1",
+        (user_id,),
+    ).fetchone()
+    return row is not None
+
+
 def _attach_reactions(
     conn: sqlite3.Connection,
     channel_id: str,
@@ -152,7 +160,6 @@ def _list_channels(
     limit: int | str | None = None,
 ) -> dict[str, Any]:
     clauses: list[str] = []
-    params: list[Any] = []
     if exclude_archived:
         clauses.append("is_archived = 0")
 
@@ -167,14 +174,16 @@ def _list_channels(
             type_predicates.append("is_im = 1")
         if "mpim" in requested:
             type_predicates.append("is_mpim = 1")
-        if type_predicates:
-            clauses.append("(" + " OR ".join(type_predicates) + ")")
+        valid_types = {"public_channel", "private_channel", "im", "mpim"}
+        if not type_predicates or not requested <= valid_types:
+            return slack_error("invalid_types")
+        clauses.append("(" + " OR ".join(type_predicates) + ")")
 
     sql = "SELECT * FROM slack_channels"
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
     sql += " ORDER BY id ASC"
-    rows = conn.execute(sql, params).fetchall()
+    rows = conn.execute(sql).fetchall()
     serialized = [serialize_channel_row(row) for row in rows]
     page, response_metadata = paginate_items(serialized, cursor=cursor, limit=limit)
     return slack_ok(channels=page, response_metadata=response_metadata)
@@ -194,7 +203,7 @@ def _post_message(
         return slack_error("channel_not_found")
 
     text_str = "" if text is None else str(text)
-    if not text_str and blocks is None and attachments is None:
+    if not text_str and not blocks and not attachments:
         return slack_error("no_text")
 
     if thread_ts is not None:
@@ -208,6 +217,8 @@ def _post_message(
     ts = generate_slack_ts()
     created_at = int(float(ts))
     resolved_user = user_id or _resolve_default_user_id(conn)
+    if resolved_user is not None and not _user_exists(conn, resolved_user):
+        return slack_error("user_not_found")
 
     conn.execute(
         """
@@ -333,10 +344,12 @@ def _add_reaction(
         return slack_error("message_not_found")
 
     resolved_user = user_id or _resolve_default_user_id(conn)
-    if resolved_user is None:
+    if resolved_user is None or (user_id and not _user_exists(conn, user_id)):
         return slack_error("user_not_found")
 
     emoji_name = name.strip().strip(":")
+    if not emoji_name:
+        return slack_error("invalid_name")
     existing = conn.execute(
         """
         SELECT 1 FROM slack_reactions
