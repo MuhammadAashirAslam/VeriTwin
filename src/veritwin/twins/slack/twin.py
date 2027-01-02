@@ -167,13 +167,15 @@ def _serialize_message(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, 
     message = serialize_message_row(row)
     replies = conn.execute(
         """
-        SELECT COUNT(*) AS reply_count, MAX(ts) AS latest_reply
+        SELECT ts AS latest_reply, COUNT(*) OVER () AS reply_count
         FROM slack_messages
         WHERE channel_id = ? AND thread_ts = ? AND ts != ?
+        ORDER BY CAST(ts AS REAL) DESC, ts DESC
+        LIMIT 1
         """,
         (row["channel_id"], row["ts"], row["ts"]),
     ).fetchone()
-    if replies["reply_count"]:
+    if replies is not None:
         message["thread_ts"] = str(row["ts"])
         message["reply_count"] = int(replies["reply_count"])
         message["latest_reply"] = str(replies["latest_reply"])
@@ -231,7 +233,7 @@ def _post_message(conn: sqlite3.Connection, params: Mapping[str, Any]) -> dict[s
 
 
 def _update_message(conn: sqlite3.Connection, params: Mapping[str, Any]) -> dict[str, Any]:
-    channel_id = str(_resolve_channel(conn, params)["id"])
+    channel_id = str(_resolve_open_channel(conn, params)["id"])
     ts = _require_str(params, "ts")
     row = _require_message(conn, channel_id, ts)
     changes = _message_content(params)
@@ -260,7 +262,7 @@ def _update_message(conn: sqlite3.Connection, params: Mapping[str, Any]) -> dict
 
 
 def _delete_message(conn: sqlite3.Connection, params: Mapping[str, Any]) -> dict[str, Any]:
-    channel_id = str(_resolve_channel(conn, params)["id"])
+    channel_id = str(_resolve_open_channel(conn, params)["id"])
     ts = _require_str(params, "ts")
     _require_message(conn, channel_id, ts)
     conn.execute("DELETE FROM slack_messages WHERE channel_id = ? AND ts = ?", (channel_id, ts))
@@ -514,6 +516,7 @@ class SlackTwin(BaseTwin):
                 raw = await request.body()
                 conn = get_conn()
                 try:
+                    validate_bearer_token(request.headers)
                     params = parse_slack_params(
                         method=request.method,
                         content_type=request.headers.get("content-type", ""),
@@ -522,7 +525,7 @@ class SlackTwin(BaseTwin):
                     )
                     payload = handler(conn, params)
                 except SlackAPIError as exc:
-                    return JSONResponse(exc.to_payload())
+                    return JSONResponse(exc.to_payload(), status_code=exc.status_code)
                 conn.commit()
                 return JSONResponse(payload)
 

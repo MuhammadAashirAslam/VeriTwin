@@ -21,6 +21,7 @@ from veritwin.twins.slack.twin import _serialize_message
 GENERAL = "C01GENERAL"
 BILLING = "C02BILLING"
 WELCOME_TS = "1735689700.000100"
+AUTH = {"Authorization": "Bearer xoxb-test-token"}
 
 BLOCKS: list[dict[str, Any]] = [
     {"type": "header", "text": {"type": "plain_text", "text": "Refund ✅", "emoji": True}},
@@ -76,10 +77,18 @@ async def slack() -> AsyncIterator[SlackClient]:
         VALUES ('C03OLD', 'T01VERITWIN', 'old', 1, 1735689600)
         """
     )
+    conn.execute(
+        """
+        INSERT INTO slack_messages (channel_id, ts, text, created_at)
+        VALUES ('C03OLD', '1735689700.000100', 'old', 1735689700)
+        """
+    )
     conn.commit()
     app = FastAPI()
     app.include_router(twin.build_router(lambda: conn), prefix=twin.meta.mount_prefix)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test", headers=AUTH
+    ) as http:
         yield SlackClient(http, conn)
     conn.close()
 
@@ -185,6 +194,41 @@ async def test_replies_update_the_parent_on_post_and_delete(slack: SlackClient) 
         assert parent() == expected
 
 
+async def test_the_latest_reply_is_the_highest_ts_as_a_number(slack: SlackClient) -> None:
+    for ts in ("999.000001", "1000.000001"):
+        slack.conn.execute(
+            """
+            INSERT INTO slack_messages (channel_id, ts, thread_ts, created_at)
+            VALUES (?, ?, ?, 0)
+            """,
+            (GENERAL, ts, WELCOME_TS),
+        )
+    message = slack.message(WELCOME_TS)
+    assert message is not None
+    assert (message["reply_count"], message["latest_reply"]) == (2, "1000.000001")
+
+
+@pytest.mark.parametrize(
+    "method", ["chat.postMessage", "chat.update", "chat.delete", "chat.postEphemeral"]
+)
+@pytest.mark.parametrize(("header", "error"), [("", "not_authed"), ("Bearer nope", "invalid_auth")])
+async def test_chat_methods_need_a_bearer_token(
+    slack: SlackClient, method: str, header: str, error: str
+) -> None:
+    before = slack.count()
+    response = await slack.http.post(
+        f"/slack/api/{method}",
+        json={"channel": GENERAL, "ts": WELCOME_TS, "user": "U02BOB", "text": "x"},
+        headers={"Authorization": header},
+    )
+    assert response.status_code == 401
+    assert response.json() == {"ok": False, "error": error}
+    assert slack.count() == before
+    welcome = slack.message(WELCOME_TS)
+    assert welcome is not None
+    assert "edited" not in welcome
+
+
 async def test_a_thread_belongs_to_its_channel(slack: SlackClient) -> None:
     reply = await slack.call("chat.postMessage", channel=BILLING, text="x", thread_ts=WELCOME_TS)
     assert reply == {"ok": False, "error": "thread_not_found"}
@@ -229,6 +273,7 @@ async def test_delete_removes_the_message_and_its_reactions(slack: SlackClient) 
         # The message exists, but in another channel.
         ({"channel": BILLING}, "message_not_found"),
         ({"channel": "C404"}, "channel_not_found"),
+        ({"channel": "C03OLD"}, "is_archived"),
         ({"ts": None}, "invalid_arguments"),
     ],
 )
@@ -269,7 +314,9 @@ async def test_chat_methods_run_in_the_veritwin_server(tmp_path: Path) -> None:
         )
     )
     async with AsyncClient(
-        transport=ASGITransport(app=create_app(runtime=runtime)), base_url="http://test"
+        transport=ASGITransport(app=create_app(runtime=runtime)),
+        base_url="http://test",
+        headers=AUTH,
     ) as http:
         args = {"channel": "#billing", "text": "Needs approval"}
         reply = (await http.post("/slack/api/chat.postMessage", json=args)).json()

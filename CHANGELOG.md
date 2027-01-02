@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Generate a runnable resource catalog and conformance test with `veritwin scaffold`.
+- Slack twin: `chat.postMessage`, `chat.update`, `chat.delete` and
+  `chat.postEphemeral`, with Block Kit JSON and thread replies.
 
 ## [0.2.0] - 2027-01-02
 
@@ -35,8 +37,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Core & conformance: `veritwin.core.fidelity_compare` shared comparator and
   optional absent-path, declared-stub, bad-auth, and pagination checks in
   `src/veritwin/twins/_conformance/suite.py`.
-- Slack twin: `chat.postMessage`, `chat.update`, `chat.delete` and
-  `chat.postEphemeral`, with Block Kit JSON and thread replies.
 
 ### Changed
 
