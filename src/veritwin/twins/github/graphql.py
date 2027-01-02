@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 import re
 import sqlite3
 from collections.abc import Callable, Sequence
@@ -733,7 +734,7 @@ class _Checker:
             case "Int":
                 valid = whole and -(2**31) <= int(value) < 2**31
             case "Float":
-                valid = whole or isinstance(value, float)
+                valid = whole or (isinstance(value, float) and math.isfinite(value))
             case "ID":
                 valid = quoted or whole
                 value = str(value)
@@ -1087,8 +1088,8 @@ def _failed(message: str) -> dict[str, Any]:
 def _decode_body(raw: bytes) -> dict[str, Any]:
     try:
         payload = json.loads(raw)
-        # Unpaired surrogates are legal in JSON but can be neither stored nor sent.
-        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        # Unpaired surrogates and NaN/Infinity cannot be encoded as valid HTTP JSON.
+        json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (ValueError, RecursionError):
         # GitHub answers unreadable JSON as if the query were missing.
         return {}

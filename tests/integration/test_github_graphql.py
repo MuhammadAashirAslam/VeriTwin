@@ -620,6 +620,7 @@ _WIDE = " ".join(f"fragment G{i} on Query {{ ...G{i + 1} ...G{i + 1} }}" for i i
         "{ ...F0 } " + _CHAIN,
         "{ ...G0 } " + _WIDE + " fragment G30 on Query { viewer { login } }",
         "{ viewer { login } } \x00",
+        '{ repository(owner: "a", name: "b") { issue(number: 1e500) { id } } }',
     ],
 )
 async def test_bad_queries_get_errors_only(env: Env, query: str) -> None:
@@ -687,6 +688,8 @@ async def test_variable_types_are_checked(env: Env) -> None:
         b'{"query": "\\ud800"}',
         b'{"query": ' + b"9" * 5000 + b"}",
         b'{"query": ' + b"[" * 100_000 + b"}",
+        b'{"query": "{ viewer { login } }", "variables": {"x": NaN}}',
+        b'{"query": "{ viewer { login } }", "variables": {"x": Infinity}}',
     ],
 )
 async def test_unreadable_bodies_get_errors(env: Env, body: bytes) -> None:
