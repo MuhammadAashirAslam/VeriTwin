@@ -1,0 +1,16 @@
+from __future__ import annotations
+
+from copy import deepcopy
+
+from .models import resource
+
+_NAMES = [
+${resources}
+]
+_DEFAULT = {"resources": [resource(name) for name in _NAMES]}
+
+
+def get_${module}_seed(name: str = "default") -> dict[str, list[dict[str, str]]]:
+    if name != "default":
+        raise ValueError(f"Unknown seed: {name}")
+    return deepcopy(_DEFAULT)

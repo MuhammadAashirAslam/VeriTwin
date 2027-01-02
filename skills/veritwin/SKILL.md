@@ -81,6 +81,13 @@ veritwin diff <from_snapshot_id> <to_snapshot_id> --tables stripe_refunds,github
 | `veritwin snapshot` | `create --label`, `list`, `restore <snapshot_id>` (all accept `--db` and `--store`) |
 | `veritwin diff` | `<from_snapshot> <to_snapshot>`, `--db`, `--store`, `--tables`, `--json` |
 
+## Generate a twin from OpenAPI
+
+Run `veritwin scaffold api.json --name orders --output-dir .` in a VeriTwin checkout.
+Check the generated catalog with `uv run pytest tests/conformance/test_orders_twin.py`.
+The starter lists schema names via REST and MCP. Add domain operations separately.
+Review existing work before using `--overwrite`.
+
 ## Pointing Official SDKs at Local Twins
 
 Start `veritwin up` first, then redirect base URLs to `127.0.0.1:8787`. No real API

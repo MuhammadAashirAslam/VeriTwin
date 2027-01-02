@@ -57,6 +57,20 @@ uv run veritwin bench --scenarios-dir scenarios/benchmark_v01 --trials 3 --profi
 
 ---
 
+## Generate a twin
+
+Run `uv run veritwin scaffold api.yaml --name pet-store` from the repository root.
+This writes a plugin in `src/veritwin/twins/pet_store/` and a test in
+`tests/conformance/test_pet_store_twin.py`. Run it with
+`uv run pytest tests/conformance/test_pet_store_twin.py`.
+
+OpenAPI 3 YAML and JSON are supported. The starter uses schema names as seed data
+for a resource catalog (one Item if there are no schemas). After registration,
+`GET /pet-store/resources` and `pet-store.list_resources` read the same SQLite table.
+Implement the service's specific operations separately. Use `--output-dir DIR` to
+choose another project root. Existing files stop generation unless you explicitly
+pass `--overwrite`, which replaces all six generated files.
+
 ## SDK & MCP Quickstarts
 
 Start `uv run veritwin up` first, then redirect your client base URLs to localhost.

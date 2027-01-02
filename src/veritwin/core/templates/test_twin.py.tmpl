@@ -1,0 +1,9 @@
+from __future__ import annotations
+
+from veritwin.twins._conformance.suite import assert_twin_conforms
+from veritwin.twins.${module} import create_twin
+from veritwin.twins.${module}.seeds import get_${module}_seed
+
+
+def test_${module}_conformance() -> None:
+    assert_twin_conforms(create_twin(), fixture=get_${module}_seed())

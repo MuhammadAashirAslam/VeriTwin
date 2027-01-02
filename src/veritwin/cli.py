@@ -21,6 +21,7 @@ from veritwin.core.atif_exporter import export_envelopes_to_atif
 from veritwin.core.diff import StateDiff
 from veritwin.core.journal import BoundaryEnvelope
 from veritwin.core.mcp_bridge import ElicitationMode
+from veritwin.core.scaffolder import scaffold
 from veritwin.core.snapshot import (
     SnapshotNotFoundError,
     SQLiteSnapshotStore,
@@ -76,6 +77,23 @@ def _build_demo_scenario_path() -> Path:
         if path.is_file():
             return path
     raise FileNotFoundError("Could not locate scenarios/demo_refund_cap.yaml.")
+
+
+@app.command("scaffold")
+def scaffold_command(
+    openapi_path: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    name: Annotated[str, typer.Option("--name", help="Service name")],
+    output_dir: Annotated[Path, typer.Option("--output-dir", help="Project root")] = Path(),
+    overwrite: Annotated[bool, typer.Option("--overwrite")] = False,
+) -> None:
+    """Generate a twin and its conformance test from OpenAPI 3 YAML or JSON."""
+    try:
+        files = scaffold(openapi_path, name, output_dir, overwrite=overwrite)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    for file in files:
+        typer.echo(str(file))
 
 
 @app.command("version")
