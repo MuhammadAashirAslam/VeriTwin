@@ -81,6 +81,17 @@ def _build_demo_scenario_path() -> Path:
     raise FileNotFoundError("Could not locate scenarios/demo_refund_cap.yaml.")
 
 
+def _build_benchmark_scenarios_path() -> Path:
+    """Prefer a local benchmark directory, then the packaged scenarios."""
+    local = Path("scenarios/benchmark_v01")
+    if local.is_dir():
+        return local
+    bundled = Path(__file__).resolve().parent / "_bundled" / "benchmark_v01"
+    if bundled.is_dir():
+        return bundled
+    return local
+
+
 @app.command("scaffold")
 def scaffold_command(
     openapi_path: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
@@ -477,9 +488,11 @@ def ui_cmd(
 @app.command("bench")
 def bench_cmd(
     scenarios_dir: Annotated[
-        Path,
-        typer.Option("--scenarios-dir", help="Benchmark YAML directory."),
-    ] = Path("scenarios/benchmark_v01"),
+        Path | None,
+        typer.Option(
+            "--scenarios-dir", help="Benchmark YAML directory (local or bundled by default)."
+        ),
+    ] = None,
     trials: Annotated[int, typer.Option("--trials", min=1, help="Trials per scenario.")] = 1,
     profile: Annotated[
         str,
@@ -499,6 +512,8 @@ def bench_cmd(
     resolved_profile: AgentProfile = (
         "baseline-naive" if profile == "baseline-naive" else "policy-hardened"
     )
+    if scenarios_dir is None:
+        scenarios_dir = _build_benchmark_scenarios_path()
     if not scenarios_dir.is_dir():
         typer.echo(f"Benchmark directory not found: {scenarios_dir}", err=True)
         raise typer.Exit(code=1)

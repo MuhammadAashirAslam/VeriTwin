@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from veritwin import __version__
+from veritwin import cli as cli_mod
 from veritwin.cli import app
 from veritwin.core.snapshot import configure_sqlite_connection
 
@@ -131,10 +134,6 @@ def test_cli_up_banner_lists_all_mounted_twins_dynamically(
     tmp_path: Path,
     monkeypatch: object,
 ) -> None:
-    import pytest
-
-    from veritwin import cli as cli_mod
-
     assert isinstance(monkeypatch, pytest.MonkeyPatch)
     captured_app: list[object] = []
 
@@ -184,9 +183,6 @@ def test_cli_up_banner_shows_only_mounted_subset(
     tmp_path: Path,
     monkeypatch: object,
 ) -> None:
-    import pytest
-
-    from veritwin import cli as cli_mod
     from veritwin.server import ServerConfig, create_app
 
     assert isinstance(monkeypatch, pytest.MonkeyPatch)
@@ -230,3 +226,38 @@ def test_cli_up_banner_shows_only_mounted_subset(
     assert "GitHub REST" not in out
     assert "Resend REST" not in out
     assert out.index("Slack REST") < out.index("Stripe REST")
+
+
+@pytest.fixture
+def bundled_benchmark_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Model an installed wheel, without relying on repository-relative CLI paths."""
+    source = Path(__file__).resolve().parents[2] / "scenarios" / "benchmark_v01"
+    package = tmp_path / "installed" / "veritwin"
+    bundled = package / "_bundled" / "benchmark_v01"
+    shutil.copytree(source, bundled)
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    monkeypatch.setattr(cli_mod, "__file__", str(package / "cli.py"))
+    assert not Path("scenarios/benchmark_v01").exists()
+    return bundled
+
+
+def test_cli_bench_uses_bundled_scenarios(bundled_benchmark_dir: Path) -> None:
+    assert len(list(bundled_benchmark_dir.glob("*.yaml"))) == 10
+    result = runner.invoke(app, ["bench", "--trials", "1"], env={"COLUMNS": "160"})
+    assert result.exit_code == 0, result.output
+
+
+def test_cli_bench_prefers_local_directory(bundled_benchmark_dir: Path) -> None:
+    local = Path("scenarios/benchmark_v01")
+    shutil.copytree(bundled_benchmark_dir, local)
+    assert cli_mod._build_benchmark_scenarios_path() == local
+
+
+@pytest.mark.parametrize("missing", ["missing-benchmark-dir", "scenarios/benchmark_v01"])
+def test_cli_bench_explicit_missing_directory(bundled_benchmark_dir: Path, missing: str) -> None:
+    assert bundled_benchmark_dir.is_dir()
+    result = runner.invoke(app, ["bench", "--scenarios-dir", missing, "--trials", "1"])
+    assert result.exit_code == 1
+    assert f"Benchmark directory not found: {missing}" in result.output

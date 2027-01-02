@@ -69,6 +69,7 @@ packages = ["src/veritwin"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "scenarios/demo_refund_cap.yaml" = "veritwin/_bundled/demo_refund_cap.yaml"
+"scenarios/benchmark_v01" = "veritwin/_bundled/benchmark_v01"
 
 [tool.ruff]
 line-length = 100
