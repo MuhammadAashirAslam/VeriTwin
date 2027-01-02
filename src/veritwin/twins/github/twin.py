@@ -523,7 +523,10 @@ def _serialize_pr_row(
     return serialize_pull_request(
         pr_row,
         repo_full_name=repo_full_name,
-        repo_payload=serialize_repo(repo_row),
+        repo_payload=serialize_repo(
+            repo_row,
+            open_issues_count=_count_open_issues(conn, repo_id),
+        ),
         labels=_fetch_pr_labels(conn, pr_id, repo_full_name=repo_full_name),
         comments_count=comments_count,
         review_comments_count=review_comments_count,
@@ -1651,26 +1654,25 @@ def _create_pr_comment_record(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     raw_body = payload.get("body")
-    if raw_body is None or not str(raw_body).strip():
-        raise GitHubAPIError(
-            422,
-            "Validation Failed",
-            errors=[{"resource": "PullRequestComment", "field": "body", "code": "missing_field"}],
-        )
-    body = str(raw_body)
+    if raw_body is None:
+        raise _review_comment_error("body", "missing_field")
+    if not isinstance(raw_body, str) or not raw_body.strip():
+        raise _review_comment_error("body", "invalid")
+    body = raw_body
+
     raw_path = payload.get("path")
-    path = str(raw_path).strip() if raw_path is not None and str(raw_path).strip() else None
+    path: str | None = None
+    if raw_path is not None:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise _review_comment_error("path", "invalid")
+        path = raw_path.strip()
+
     raw_line = payload.get("line")
     line: int | None = None
     if raw_line is not None:
-        try:
-            line = int(raw_line)
-        except (TypeError, ValueError) as exc:
-            raise GitHubAPIError(
-                422,
-                "Validation Failed",
-                errors=[{"resource": "PullRequestComment", "field": "line", "code": "invalid"}],
-            ) from exc
+        if type(raw_line) is not int or not 1 <= raw_line <= _MAX_DIFF_POSITION:
+            raise _review_comment_error("line", "invalid")
+        line = raw_line
 
     repo_id = int(repo_row["id"])
     pr_row = _require_pr(conn, repo_id, pull_number)
@@ -2694,13 +2696,14 @@ class GitHubTwin(BaseTwin):
                 items = [_serialize_milestone_row(conn, repo_row, r) for r in rows]
                 reverse = dir_key == "desc"
                 if sort_key == "completeness":
-                    items.sort(
-                        key=lambda m: (
-                            int(m["closed_issues"]) + int(m["open_issues"]),
-                            int(m["number"]),
-                        ),
-                        reverse=reverse,
-                    )
+
+                    def _completeness_key(m: dict[str, Any]) -> tuple[float, int]:
+                        closed_count = int(m["closed_issues"])
+                        total_count = closed_count + int(m["open_issues"])
+                        ratio = closed_count / total_count if total_count > 0 else 0.0
+                        return (ratio, int(m["number"]))
+
+                    items.sort(key=_completeness_key, reverse=reverse)
                 else:
                     dated = [m for m in items if m["due_on"] is not None]
                     undated = [m for m in items if m["due_on"] is None]
