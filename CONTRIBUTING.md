@@ -16,10 +16,12 @@ its line):
 
 - `/assign` only works on open, unassigned issues (mentions inside `>` quotes or
   fenced code blocks are ignored).
+- Each contributor can hold at most **2 open assigned issues** and **2 open pull
+  requests** at a time so reviews stay fast and more contributors get a chance to
+  participate. Additional `/assign` requests are blocked and extra PRs are closed
+  automatically until an active one is finished or unassigned.
 - If you can no longer work on an issue, comment `/unassign` on its own line so
   someone else can pick it up.
-- Please finish your current issue before claiming another so more contributors
-  get a chance to participate.
 
 ## Developer Setup
 
