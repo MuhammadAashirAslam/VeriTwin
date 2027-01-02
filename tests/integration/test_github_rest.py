@@ -1576,3 +1576,57 @@ async def test_github_stale_db_migrates_pr_review_dismissed_check() -> None:
             assert [c["body"] for c in comments.json()] == ["Nit on line 4"]
     finally:
         conn.close()
+
+
+async def test_github_delete_slashed_label_routes(github_env: GitHubClientEnv) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+
+    created_label = await client.post(
+        "/github/repos/acme/support/labels",
+        json={"name": "type/bug", "color": "d73a4a"},
+        headers=auth,
+    )
+    assert created_label.status_code == 201
+
+    issue = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Issue with slashed label", "labels": ["type/bug"]},
+        headers=auth,
+    )
+    assert issue.status_code == 201
+    issue_num = int(issue.json()["number"])
+
+    pr = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "PR with slashed label", "head": "fix/slashed-label"},
+        headers=auth,
+    )
+    assert pr.status_code == 201
+    pr_num = int(pr.json()["number"])
+    pr_labeled = await client.post(
+        f"/github/repos/acme/support/issues/{pr_num}/labels",
+        json={"labels": ["type/bug"]},
+        headers=auth,
+    )
+    assert pr_labeled.status_code == 200
+
+    rm_issue = await client.delete(
+        f"/github/repos/acme/support/issues/{issue_num}/labels/type%2Fbug",
+        headers=auth,
+    )
+    assert rm_issue.status_code == 200
+    assert rm_issue.json() == []
+
+    rm_pr = await client.delete(
+        f"/github/repos/acme/support/issues/{pr_num}/labels/type%2Fbug",
+        headers=auth,
+    )
+    assert rm_pr.status_code == 200
+    assert rm_pr.json() == []
+
+    deleted = await client.delete(
+        "/github/repos/acme/support/labels/type%2Fbug",
+        headers=auth,
+    )
+    assert deleted.status_code == 204

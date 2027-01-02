@@ -2406,7 +2406,7 @@ class GitHubTwin(BaseTwin):
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
-        @router.delete("/repos/{owner}/{repo}/labels/{name}")
+        @router.delete("/repos/{owner}/{repo}/labels/{name:path}")
         async def delete_label(owner: str, repo: str, name: str, request: Request) -> Response:
             try:
                 resolve_github_actor(request.headers.get("authorization"), required=True)
@@ -2966,7 +2966,7 @@ class GitHubTwin(BaseTwin):
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
-        @router.delete("/repos/{owner}/{repo}/issues/{issue_number}/labels/{name}")
+        @router.delete("/repos/{owner}/{repo}/issues/{issue_number}/labels/{name:path}")
         async def remove_issue_label(
             owner: str,
             repo: str,
