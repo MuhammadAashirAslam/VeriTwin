@@ -5,17 +5,25 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 import sqlite3
 import threading
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import parse_qs
 
 SLACK_MIN_LIMIT = 1
 SLACK_MAX_LIMIT = 1000
 SLACK_DEFAULT_LIMIT = 100
+SLACK_MAX_OPEN_USERS = 8
+
+# Slack channel names: lowercase letters, digits, hyphens and underscores, 1-80 chars.
+_CHANNEL_NAME_RE = re.compile(r"\A[a-z0-9_-]{1,80}\Z")
+
+CONVERSATION_TYPES: frozenset[str] = frozenset({"public_channel", "private_channel", "mpim", "im"})
 
 STANDARD_SLACK_ERRORS: frozenset[str] = frozenset(
     {
@@ -28,6 +36,19 @@ STANDARD_SLACK_ERRORS: frozenset[str] = frozenset(
         "already_reacted",
         "already_pinned",
         "invalid_cursor",
+        "invalid_name",
+        "invalid_types",
+        "name_taken",
+        "already_archived",
+        "is_archived",
+        "cant_archive_general",
+        "cant_leave_general",
+        "last_member",
+        "method_not_supported_for_channel_type",
+        "thread_not_found",
+        "user_not_found",
+        "user_disabled",
+        "too_many_users",
     }
 )
 
@@ -155,6 +176,90 @@ def clamp_slack_limit(limit: int | str | None, *, default: int = SLACK_DEFAULT_L
     return max(SLACK_MIN_LIMIT, min(SLACK_MAX_LIMIT, parsed))
 
 
+def parse_slack_bool(value: Any, *, default: bool = False) -> bool:
+    """Parse a Slack boolean flag sent as JSON, form, or query value."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ("true", "1"):
+            return True
+        if normalized in ("false", "0"):
+            return False
+    raise SlackAPIError("invalid_arguments")
+
+
+def parse_slack_ts(value: Any) -> Decimal | None:
+    """Parse an optional Slack ``ts`` bound such as ``oldest`` or ``latest``.
+
+    ``Decimal`` keeps all six fractional digits, which a float would round.
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool) or not isinstance(value, str | int | float):
+        raise SlackAPIError("invalid_arguments")
+    try:
+        parsed = Decimal(str(value).strip())
+    except InvalidOperation as exc:
+        raise SlackAPIError("invalid_arguments") from exc
+    if not parsed.is_finite() or parsed < 0:
+        raise SlackAPIError("invalid_arguments")
+    return parsed
+
+
+def ts_sort_key(ts: str) -> Decimal:
+    """Order Slack ``ts`` strings numerically, so ``1000.000001`` sorts after ``999.000001``."""
+    try:
+        return Decimal(ts)
+    except InvalidOperation:
+        return Decimal(0)
+
+
+def parse_conversation_types(value: Any) -> frozenset[str]:
+    """Parse the ``conversations.list`` ``types`` filter; Slack defaults to public channels."""
+    if value is None or value == "":
+        return frozenset({"public_channel"})
+    if isinstance(value, str):
+        items: list[Any] = value.split(",")
+    elif isinstance(value, list):
+        items = value
+    else:
+        raise SlackAPIError("invalid_types")
+    if not all(isinstance(item, str) for item in items):
+        raise SlackAPIError("invalid_types")
+    types = frozenset(item.strip() for item in items if item.strip())
+    if not types or not types <= CONVERSATION_TYPES:
+        raise SlackAPIError("invalid_types")
+    return types
+
+
+def parse_user_ids(value: Any) -> list[str]:
+    """Parse a comma-separated string or list of user IDs, deduplicated in order."""
+    if isinstance(value, str):
+        items: list[Any] = value.split(",")
+    elif isinstance(value, list):
+        items = value
+    else:
+        raise SlackAPIError("invalid_arguments")
+    if not all(isinstance(item, str) for item in items):
+        raise SlackAPIError("invalid_arguments")
+    users = list(dict.fromkeys(item.strip() for item in items if item.strip()))
+    if not users:
+        raise SlackAPIError("invalid_arguments")
+    return users
+
+
+def validate_channel_name(value: Any) -> str:
+    """Return ``value`` if it is a valid Slack channel name, else raise ``invalid_name``."""
+    if not isinstance(value, str) or _CHANNEL_NAME_RE.fullmatch(value) is None:
+        raise SlackAPIError("invalid_name")
+    return value
+
+
 def encode_cursor(offset: int) -> str:
     """Encode a non-negative integer offset as a URL-safe base64 Slack cursor."""
     if offset < 0:
@@ -264,9 +369,19 @@ class SlackChannel:
     created_at: int = 0
 
 
-def serialize_channel_row(row: sqlite3.Row) -> dict[str, Any]:
-    """Convert a ``slack_channels`` SQLite row into a Slack conversation object."""
-    return {
+def serialize_channel_row(
+    row: sqlite3.Row,
+    *,
+    is_member: bool | None = None,
+    num_members: int | None = None,
+    im_user: str | None = None,
+) -> dict[str, Any]:
+    """Convert a ``slack_channels`` SQLite row into a Slack conversation object.
+
+    ``is_member``, ``num_members`` and the IM peer ``user`` depend on the caller, so
+    they are only included when the caller supplies them.
+    """
+    payload: dict[str, Any] = {
         "id": str(row["id"]),
         "name": str(row["name"]),
         "is_channel": bool(row["is_channel"]),
@@ -280,6 +395,13 @@ def serialize_channel_row(row: sqlite3.Row) -> dict[str, Any]:
         "topic": {"value": str(row["topic"])},
         "purpose": {"value": str(row["purpose"])},
     }
+    if is_member is not None:
+        payload["is_member"] = is_member
+    if num_members is not None:
+        payload["num_members"] = num_members
+    if im_user is not None:
+        payload["user"] = im_user
+    return payload
 
 
 def serialize_message_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -321,8 +443,10 @@ def parse_json_list(value: Any, *, error: str) -> list[Any]:
 
 
 __all__ = [
+    "CONVERSATION_TYPES",
     "SLACK_DEFAULT_LIMIT",
     "SLACK_MAX_LIMIT",
+    "SLACK_MAX_OPEN_USERS",
     "SLACK_MIN_LIMIT",
     "STANDARD_SLACK_ERRORS",
     "SlackAPIError",
@@ -334,11 +458,17 @@ __all__ = [
     "encode_cursor",
     "generate_slack_ts",
     "paginate_items",
+    "parse_conversation_types",
     "parse_json_list",
+    "parse_slack_bool",
     "parse_slack_params",
+    "parse_slack_ts",
+    "parse_user_ids",
     "serialize_channel_row",
     "serialize_message_row",
     "slack_error",
     "slack_ok",
+    "ts_sort_key",
     "validate_bearer_token",
+    "validate_channel_name",
 ]
