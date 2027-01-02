@@ -56,7 +56,7 @@ async def test_health_and_twins_discovery(server_env: ServerEnv) -> None:
     twins = twins_resp.json()["twins"]
     assert [t["name"] for t in twins] == ["github", "resend", "slack", "stripe"]
     tool_counts = {t["name"]: t["tool_count"] for t in twins}
-    assert tool_counts == {"github": 15, "resend": 2, "slack": 1, "stripe": 13}
+    assert tool_counts == {"github": 15, "resend": 2, "slack": 5, "stripe": 13}
 
 
 async def test_cross_twin_snapshot_diff_branches_and_reset(server_env: ServerEnv) -> None:
