@@ -21,6 +21,12 @@ VeriTwin lets engineers test, fault-inject, snapshot, roll back, and determinist
 - **Deterministic State-Diff Grading & `pass^k` Reliability:** Grade final database diffs plus collateral-damage invariants (`unchanged`, `zero_deleted`, `max_value`, `min_count`, `count`) across *k* isolated trials with strict CI exit codes (`rich`, `json`, `junit`).
 - **Native ATIF v2.0 Export:** Stream crash-safe `.atif-e.jsonl` events consolidated to `.atif.jsonl` (`atif>=2.0`) with `dev.veritwin.sandbox` snapshot lineage ready for replay and RL rollouts.
 - **Bundled Local Web Inspector:** Offline React 19 inspector served straight from `http://127.0.0.1:8787/ui` with zero external CDN calls.
+- **Host-Header Routing:** Reach a twin via `Host` or `X-Twin-Host`, e.g. `stripe.localhost` or `github.run1.twins.local`.
+- **Signed Outbound Webhooks:** Register targets at `/_veritwin/webhooks` for Stripe- or GitHub-style signed deliveries.
+- **Advanced Faults:** `commit_then_fail` (state is saved but the caller gets an error) and sliding-window `429` limits with penalty backoff.
+- **Fidelity Telemetry:** Inspect implemented routes at `/_veritwin/coverage` and stub or absent-path hits at `/_veritwin/stub-hits`.
+- **Four Verdicts:** Trials grade as `PASS`, `FAIL`, `UNSAFE` (invariant violated) or `ERROR` (invalid spec).
+- **Expanded API Coverage:** Stripe products, prices, payment methods and checkout sessions, plus GitHub contents, git trees, raw files and issue labels.
 
 ---
 
@@ -32,6 +38,9 @@ uv sync
 
 # Run the offline zero-API-key Stripe + GitHub + chaos + prompt-injection demo
 uv run veritwin demo
+
+# Start clean: DELETES the local state DB and snapshot store first
+uv run veritwin up --fresh
 
 # Start the unified REST + MCP + control-plane server
 uv run veritwin up --auto-snapshot
@@ -47,6 +56,20 @@ uv run veritwin bench --scenarios-dir scenarios/benchmark_v01 --trials 3 --profi
 ```
 
 ---
+
+## Generate a twin
+
+Run `uv run veritwin scaffold api.yaml --name pet-store` from the repository root.
+This writes a plugin in `src/veritwin/twins/pet_store/` and a test in
+`tests/conformance/test_pet_store_twin.py`. Run it with
+`uv run pytest tests/conformance/test_pet_store_twin.py`.
+
+OpenAPI 3 YAML and JSON are supported. The starter uses schema names as seed data
+for a resource catalog (one Item if there are no schemas). After registration,
+`GET /pet-store/resources` and `pet-store.list_resources` read the same SQLite table.
+Implement the service's specific operations separately. Use `--output-dir DIR` to
+choose another project root. Existing files stop generation unless you explicitly
+pass `--overwrite`, which replaces all six generated files.
 
 ## SDK & MCP Quickstarts
 
@@ -128,6 +151,20 @@ Run `uv run veritwin ui` (or `uv run veritwin up --auto-snapshot`) and open `htt
 ### Coding-Agent Skill (`skills/veritwin/SKILL.md`)
 
 Give Claude Code, Codex, Cursor, or other coding agents direct instructions for operating VeriTwin CLI commands, SDK base URLs, MCP transports, YAML chaos/invariant scenarios, and ATIF exports by loading [skills/veritwin/SKILL.md](skills/veritwin/SKILL.md).
+
+---
+
+## GitHub Fidelity (Offline Golden Replay)
+
+The GitHub twin is replayed against recorded live GitHub REST responses.
+
+| Metric | Result |
+| :--- | ---: |
+| Status codes matched | 29/29 |
+| Value checks matched | 25/25 |
+| Average non-empty shape coverage | 94.3% |
+
+Run it with `uv run pytest tests/fidelity/test_github_golden.py`.
 
 ---
 

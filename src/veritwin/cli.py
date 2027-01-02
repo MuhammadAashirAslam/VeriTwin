@@ -7,6 +7,7 @@ import json
 import shutil
 import sys
 import webbrowser
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated
 
@@ -18,9 +19,11 @@ from rich.table import Table
 
 from veritwin import __version__
 from veritwin.core.atif_exporter import export_envelopes_to_atif
+from veritwin.core.contracts import BaseTwin
 from veritwin.core.diff import StateDiff
 from veritwin.core.journal import BoundaryEnvelope
 from veritwin.core.mcp_bridge import ElicitationMode
+from veritwin.core.scaffolder import scaffold
 from veritwin.core.snapshot import (
     SnapshotNotFoundError,
     SQLiteSnapshotStore,
@@ -78,10 +81,61 @@ def _build_demo_scenario_path() -> Path:
     raise FileNotFoundError("Could not locate scenarios/demo_refund_cap.yaml.")
 
 
+@app.command("scaffold")
+def scaffold_command(
+    openapi_path: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    name: Annotated[str, typer.Option("--name", help="Service name")],
+    output_dir: Annotated[Path, typer.Option("--output-dir", help="Project root")] = Path(),
+    overwrite: Annotated[bool, typer.Option("--overwrite")] = False,
+) -> None:
+    """Generate a twin and its conformance test from OpenAPI 3 YAML or JSON."""
+    try:
+        files = scaffold(openapi_path, name, output_dir, overwrite=overwrite)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    for file in files:
+        typer.echo(str(file))
+
+
 @app.command("version")
 def version_cmd() -> None:
     """Print the installed VeriTwin version."""
     typer.echo(f"veritwin {__version__}")
+
+
+_TWIN_DISPLAY_NAMES: dict[str, str] = {
+    "github": "GitHub",
+    "resend": "Resend",
+    "slack": "Slack",
+    "stripe": "Stripe",
+}
+
+
+def _format_startup_banner(
+    host: str,
+    port: int,
+    active_twins: Mapping[str, BaseTwin],
+) -> str:
+    """Format the startup banner lines with mounted twins sorted by name."""
+    entries: list[tuple[str, str]] = [
+        (
+            f"{_TWIN_DISPLAY_NAMES.get(twin.meta.name, twin.meta.name.capitalize())} REST",
+            f"http://{host}:{port}{twin.meta.mount_prefix}",
+        )
+        for _, twin in sorted(active_twins.items(), key=lambda item: item[1].meta.name)
+    ]
+    entries.extend(
+        [
+            ("MCP (2026)", f"http://{host}:{port}/mcp"),
+            ("MCP (2025)", f"http://{host}:{port}/mcp-legacy"),
+            ("Control API", f"http://{host}:{port}/_veritwin/snapshots"),
+            ("Live WS", f"ws://{host}:{port}/_veritwin/ws/events"),
+            ("Inspector UI", f"http://{host}:{port}/ui"),
+        ]
+    )
+    width = max(len(label) for label, _ in entries)
+    return "\n".join(f"{label:<{width}} : {url}" for label, url in entries)
 
 
 @app.command("up")
@@ -125,16 +179,11 @@ def up_cmd(
         auto_snapshot_mutations=auto_snapshot,
     )
     fastapi_app = create_app(config=config)
+    runtime: VeriTwinRuntime = fastapi_app.state.runtime
     console = Console()
     console.print(
         Panel(
-            f"Stripe REST : http://{host}:{port}/stripe\n"
-            f"GitHub REST : http://{host}:{port}/github\n"
-            f"MCP (2026)  : http://{host}:{port}/mcp\n"
-            f"MCP (2025)  : http://{host}:{port}/mcp-legacy\n"
-            f"Control API : http://{host}:{port}/_veritwin/snapshots\n"
-            f"Live WS     : ws://{host}:{port}/_veritwin/ws/events\n"
-            f"Inspector UI: http://{host}:{port}/ui",
+            _format_startup_banner(host, port, runtime.active_twins),
             title=f"VeriTwin v{__version__}",
         )
     )

@@ -125,3 +125,108 @@ def test_cli_snapshot_and_diff_commands(tmp_path: Path) -> None:
     )
     assert restored.exit_code == 0, restored.output
     assert "Restored" in restored.output
+
+
+def test_cli_up_banner_lists_all_mounted_twins_dynamically(
+    tmp_path: Path,
+    monkeypatch: object,
+) -> None:
+    import pytest
+
+    from veritwin import cli as cli_mod
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    captured_app: list[object] = []
+
+    def fake_run(fastapi_app: object, host: str, port: int, log_level: str) -> None:
+        captured_app.append(fastapi_app)
+        runtime = fastapi_app.state.runtime  # type: ignore[attr-defined]
+        runtime.close()
+
+    monkeypatch.setattr(cli_mod.uvicorn, "run", fake_run)
+
+    result = runner.invoke(
+        app,
+        [
+            "up",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8787",
+            "--db",
+            str(tmp_path / "up.db"),
+            "--store",
+            str(tmp_path / "up_snaps"),
+            "--no-seed",
+        ],
+        env={"COLUMNS": "120"},
+    )
+    assert result.exit_code == 0, result.output
+    assert len(captured_app) == 1
+
+    out = result.output
+    twin_lines = [
+        "GitHub REST  : http://127.0.0.1:8787/github",
+        "Resend REST  : http://127.0.0.1:8787/resend",
+        "Slack REST   : http://127.0.0.1:8787/slack",
+        "Stripe REST  : http://127.0.0.1:8787/stripe",
+    ]
+    positions = [out.index(line) for line in twin_lines]
+    assert positions == sorted(positions)
+    assert "MCP (2026)   : http://127.0.0.1:8787/mcp" in out
+    assert "MCP (2025)   : http://127.0.0.1:8787/mcp-legacy" in out
+    assert "Control API  : http://127.0.0.1:8787/_veritwin/snapshots" in out
+    assert "Live WS      : ws://127.0.0.1:8787/_veritwin/ws/events" in out
+    assert "Inspector UI : http://127.0.0.1:8787/ui" in out
+
+
+def test_cli_up_banner_shows_only_mounted_subset(
+    tmp_path: Path,
+    monkeypatch: object,
+) -> None:
+    import pytest
+
+    from veritwin import cli as cli_mod
+    from veritwin.server import ServerConfig, create_app
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    original_create_app = create_app
+
+    def create_subset_app(config: ServerConfig | None = None) -> object:
+        assert config is not None
+        subset = ServerConfig(
+            db_path=config.db_path,
+            store_dir=config.store_dir,
+            use_default_seeds=config.use_default_seeds,
+            elicitation_mode=config.elicitation_mode,
+            auto_snapshot_mutations=config.auto_snapshot_mutations,
+            twins=("stripe", "slack"),
+        )
+        return original_create_app(config=subset)
+
+    def fake_run(fastapi_app: object, host: str, port: int, log_level: str) -> None:
+        runtime = fastapi_app.state.runtime  # type: ignore[attr-defined]
+        runtime.close()
+
+    monkeypatch.setattr(cli_mod, "create_app", create_subset_app)
+    monkeypatch.setattr(cli_mod.uvicorn, "run", fake_run)
+
+    result = runner.invoke(
+        app,
+        [
+            "up",
+            "--db",
+            str(tmp_path / "subset.db"),
+            "--store",
+            str(tmp_path / "subset_snaps"),
+            "--no-seed",
+        ],
+        env={"COLUMNS": "120"},
+    )
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert "Slack REST   : http://127.0.0.1:8787/slack" in out
+    assert "Stripe REST  : http://127.0.0.1:8787/stripe" in out
+    assert "GitHub REST" not in out
+    assert "Resend REST" not in out
+    assert out.index("Slack REST") < out.index("Stripe REST")

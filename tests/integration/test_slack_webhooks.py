@@ -304,33 +304,25 @@ async def test_stubbed_slack_routes_send_no_webhooks_even_with_commit_then_fail(
             assert created.status_code == 201
 
             slack_headers = {"Authorization": "Bearer xoxb-test-token"}
-            for path, payload in (
-                ("/slack/api/chat.update", {"channel": "C02BILLING", "ts": TS, "text": "hello"}),
-                (
-                    "/slack/api/pins.add",
-                    {"channel": "C02BILLING", "timestamp": TS},
-                ),
-            ):
-                resp = await http.post(path, json=payload, headers=slack_headers)
-                assert resp.status_code == 200
-                assert resp.headers.get("x-twin-stub") == "true"
-                assert resp.json()["_twin_stub"] is True
+            # The direct dispatcher checks below cover stubs on routes mapped to webhook events.
+            resp = await http.post(
+                "/slack/api/pins.add",
+                json={"channel": "C02BILLING", "timestamp": TS},
+                headers=slack_headers,
+            )
+            assert resp.status_code == 200
+            assert resp.headers.get("x-twin-stub") == "true"
+            assert resp.json()["_twin_stub"] is True
 
             await _fail_after_commit(http, "/slack/api/*")
-            for path, payload in (
-                (
-                    "/slack/api/chat.update",
-                    {"channel": "C02BILLING", "ts": TS, "text": "under chaos"},
-                ),
-                (
-                    "/slack/api/pins.add",
-                    {"channel": "C02BILLING", "timestamp": TS},
-                ),
-            ):
-                resp = await http.post(path, json=payload, headers=slack_headers)
-                assert resp.status_code == 200
-                assert resp.headers.get("x-twin-stub") == "true"
-                assert "x-veritwin-fault" not in resp.headers
+            resp = await http.post(
+                "/slack/api/pins.add",
+                json={"channel": "C02BILLING", "timestamp": TS},
+                headers=slack_headers,
+            )
+            assert resp.status_code == 200
+            assert resp.headers.get("x-twin-stub") == "true"
+            assert "x-veritwin-fault" not in resp.headers
 
             assert receiver.requests == []
             assert await _deliveries(http) == []
@@ -345,6 +337,44 @@ async def test_stubbed_slack_routes_send_no_webhooks_even_with_commit_then_fail(
                 committed_but_failed=True,
             )
             assert direct == []
+
+            for path, payload in (
+                (
+                    "/slack/api/reactions.add",
+                    {"channel": "C02BILLING", "name": "eyes", "timestamp": TS},
+                ),
+                ("/slack/api/conversations.create", {"name": "new-channel"}),
+            ):
+                for committed_but_failed in (False, True):
+                    stub_body = {"ok": True, "_twin_stub": True, "_twin_planned": False}
+                    assert (
+                        runtime.webhooks.dispatch_http_mutation(
+                            service="slack",
+                            method="POST",
+                            path=path,
+                            req_body=payload,
+                            resp_body=stub_body,
+                            committed_but_failed=committed_but_failed,
+                        )
+                        == []
+                    )
             assert receiver.requests == []
+            assert await _deliveries(http) == []
+
+            # The same mapped calls do produce events when the response is not a stub.
+            assert runtime.webhooks.events_for_http(
+                "slack",
+                "POST",
+                "/slack/api/reactions.add",
+                req_body={"channel": "C02BILLING", "name": "eyes", "timestamp": TS},
+                resp_body={"ok": True},
+            )
+            assert runtime.webhooks.events_for_http(
+                "slack",
+                "POST",
+                "/slack/api/conversations.create",
+                req_body={"name": "new-channel"},
+                resp_body={"ok": True},
+            )
         finally:
             runtime.close()

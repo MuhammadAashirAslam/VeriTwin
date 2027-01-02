@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import socket
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -13,12 +15,15 @@ from typing import Any
 import httpx
 import pytest
 import uvicorn
+from fastapi import FastAPI
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
+from veritwin.core.snapshot import configure_sqlite_connection
 from veritwin.server import ServerConfig, VeriTwinRuntime, create_app
 from veritwin.twins._conformance.suite import assert_twin_conforms
 from veritwin.twins.slack import SlackTwin, get_slack_seed
+from veritwin.twins.slack.models import SlackAPIError
 
 EXPECTED_SLACK_MCP_TOOLS = {
     "slack_list_channels",
@@ -91,6 +96,18 @@ def live_slack(tmp_path: Path) -> Iterator[LiveSlackServer]:
         server.should_exit = True
         thread.join(timeout=5.0)
         runtime.close()
+
+
+@pytest.fixture
+def slack_conn() -> Iterator[sqlite3.Connection]:
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    configure_sqlite_connection(conn)
+    SlackTwin().initialize(conn, get_slack_seed("default"))
+    conn.commit()
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 
 def test_slack_twin_conforms_with_five_mcp_tools() -> None:
@@ -312,27 +329,34 @@ def _assert_sdk_error(call: Callable[[], Any], error: str) -> None:
     assert exc_info.value.response["error"] == error
 
 
-def test_slack_post_message_unknown_user(live_slack: LiveSlackServer) -> None:
-    before = _slack_api(live_slack, "conversations.history", {"channel": "C01GENERAL"})
-
-    for field in ("user", "user_id"):
-        result = _slack_api(
-            live_slack,
-            "chat.postMessage",
-            {"channel": "C01GENERAL", "text": "Unknown author", field: "U99UNKNOWN"},
-        )
-        assert result == {"ok": False, "error": "user_not_found"}
-
-    after = _slack_api(live_slack, "conversations.history", {"channel": "C01GENERAL"})
-    assert after["messages"] == before["messages"]
-
-    posted = _slack_api(
-        live_slack,
-        "chat.postMessage",
-        {"channel": "C01GENERAL", "text": "Hello from Alice", "user": "U01ALICE"},
+@pytest.mark.parametrize("tool_name", ["slack_post_message", "slack_reply_thread"])
+async def test_slack_post_message_unknown_user(
+    slack_conn: sqlite3.Connection, tool_name: str
+) -> None:
+    twin = SlackTwin()
+    tools = {tool.name: tool for tool in twin.mcp_tools()}
+    parent = await tools["slack_post_message"].handler(
+        slack_conn, {"channel": "C01GENERAL", "text": "Parent"}
     )
+    assert parent["ok"] is True
+    args: dict[str, Any] = {"channel": "C01GENERAL", "text": "Hello from Alice"}
+    if tool_name == "slack_reply_thread":
+        args["thread_ts"] = parent["ts"]
+    before = slack_conn.execute("SELECT COUNT(*) FROM slack_messages").fetchone()[0]
+
+    unknown = await tools[tool_name].handler(slack_conn, {**args, "user_id": "U99UNKNOWN"})
+    assert unknown == {"ok": False, "error": "user_not_found"}
+    assert slack_conn.execute("SELECT COUNT(*) FROM slack_messages").fetchone()[0] == before
+
+    posted = await tools[tool_name].handler(slack_conn, {**args, "user_id": "U01ALICE"})
     assert posted["ok"] is True
     assert _as_dict(posted["message"])["user"] == "U01ALICE"
+    slack_conn.rollback()
+    stored = slack_conn.execute(
+        "SELECT user_id FROM slack_messages WHERE channel_id = ? AND ts = ?",
+        ("C01GENERAL", posted["ts"]),
+    ).fetchone()
+    assert stored is not None and stored["user_id"] == "U01ALICE"
 
 
 def test_slack_add_reaction_unknown_user(live_slack: LiveSlackServer) -> None:
@@ -368,7 +392,7 @@ def test_slack_add_reaction_colon_only_name(live_slack: LiveSlackServer) -> None
     client = live_slack.client
     ts = str(client.chat_postMessage(channel="C01GENERAL", text="React to this")["ts"])
 
-    for name in (":", ":::", " ::: "):
+    for name in (":", ":::", " ::: ", ":   :", " :  : "):
         _assert_sdk_error(
             lambda name=name: client.reactions_add(channel="C01GENERAL", timestamp=ts, name=name),
             "invalid_name",
@@ -378,7 +402,7 @@ def test_slack_add_reaction_colon_only_name(live_slack: LiveSlackServer) -> None
     message = next(m for m in _as_list(history["messages"]) if m["ts"] == ts)
     assert not message.get("reactions")
 
-    valid = client.reactions_add(channel="C01GENERAL", timestamp=ts, name=":thumbsup:")
+    valid = client.reactions_add(channel="C01GENERAL", timestamp=ts, name=": thumbsup :")
     assert valid["ok"] is True
 
 
@@ -434,3 +458,219 @@ def test_slack_post_message_empty_content(live_slack: LiveSlackServer) -> None:
         )["ok"]
         is True
     )
+
+
+@pytest.mark.parametrize(
+    ("verb", "method"),
+    [
+        ("GET", "conversations.list"),
+        ("POST", "conversations.list"),
+        ("GET", "conversations.history"),
+        ("POST", "conversations.history"),
+        ("GET", "conversations.replies"),
+        ("POST", "conversations.replies"),
+        ("POST", "reactions.add"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("authorization", "error"),
+    [
+        (None, "not_authed"),
+        ("", "not_authed"),
+        ("Bearer invalid", "invalid_auth"),
+        ("Basic abc", "invalid_auth"),
+    ],
+)
+async def test_slack_routes_require_bearer_token(
+    slack_conn: sqlite3.Connection,
+    verb: str,
+    method: str,
+    authorization: str | None,
+    error: str,
+) -> None:
+    # Mount the router directly so server middleware cannot hide a missing route check.
+    app = FastAPI()
+    app.include_router(SlackTwin().build_router(lambda: slack_conn))
+    parent = slack_conn.execute(
+        "SELECT channel_id, ts FROM slack_messages WHERE channel_id = 'C01GENERAL' LIMIT 1"
+    ).fetchone()
+    assert parent is not None
+    params = {
+        "channel": "C01GENERAL",
+        "ts": str(parent["ts"]),
+        "timestamp": str(parent["ts"]),
+        "name": "tada",
+    }
+    before = slack_conn.execute("SELECT COUNT(*) FROM slack_reactions").fetchone()[0]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as http:
+        headers = {} if authorization is None else {"Authorization": authorization}
+        if verb == "GET":
+            denied = await http.get(f"/api/{method}", params=params, headers=headers)
+        else:
+            denied = await http.post(f"/api/{method}", json=params, headers=headers)
+        assert denied.status_code == 401
+        assert denied.json() == {"ok": False, "error": error}
+        assert slack_conn.execute("SELECT COUNT(*) FROM slack_reactions").fetchone()[0] == before
+
+        valid_headers = {"Authorization": "Bearer xoxb-veritwin-local"}
+        if verb == "GET":
+            allowed = await http.get(f"/api/{method}", params=params, headers=valid_headers)
+        else:
+            allowed = await http.post(f"/api/{method}", json=params, headers=valid_headers)
+        assert allowed.status_code == 200
+        assert allowed.json()["ok"] is True
+
+        public = await http.post("/api/api.test", json={})
+        assert public.status_code == 200
+        assert public.json()["ok"] is True
+
+
+@pytest.mark.parametrize(
+    "method",
+    ["conversations.list", "conversations.history", "conversations.replies", "reactions.add"],
+)
+async def test_slack_routes_preserve_error_status(
+    slack_conn: sqlite3.Connection, method: str
+) -> None:
+    app = FastAPI()
+    app.include_router(SlackTwin().build_router(lambda: slack_conn))
+    parent = slack_conn.execute(
+        "SELECT ts FROM slack_messages WHERE channel_id = 'C01GENERAL' LIMIT 1"
+    ).fetchone()
+    params = {"channel": "C01GENERAL", "ts": str(parent["ts"])}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": "Bearer xoxp-veritwin-local"},
+    ) as http:
+        malformed = await http.post(
+            f"/api/{method}",
+            content="{broken",
+            headers={"Content-Type": "application/json"},
+        )
+        assert malformed.status_code == 200
+        assert malformed.json() == {"ok": False, "error": "invalid_arguments"}
+        if method != "reactions.add":
+            bad_cursor = await http.get(
+                f"/api/{method}", params={**params, "cursor": "not a cursor"}
+            )
+            assert bad_cursor.status_code == 200
+            assert bad_cursor.json() == {"ok": False, "error": "invalid_cursor"}
+
+
+@pytest.mark.parametrize("tool_name", ["slack_post_message", "slack_reply_thread"])
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        ({"text": "hello", "blocks": "not-json"}, "invalid_blocks_format"),
+        ({"text": "hello", "attachments": "not-json"}, "invalid_arguments"),
+        ({"text": "hello", "blocks": {"type": "section"}}, "invalid_blocks_format"),
+        ({"blocks": "[]"}, "no_text"),
+        ({"attachments": "[]"}, "no_text"),
+        ({"text": "  ", "blocks": [], "attachments": []}, "no_text"),
+    ],
+)
+async def test_slack_mcp_rejects_invalid_message_content(
+    slack_conn: sqlite3.Connection,
+    tool_name: str,
+    content: dict[str, Any],
+    error: str,
+) -> None:
+    tools = {tool.name: tool for tool in SlackTwin().mcp_tools()}
+    parent = await tools["slack_post_message"].handler(
+        slack_conn, {"channel": "C01GENERAL", "text": "Parent"}
+    )
+    args = {"channel": "C01GENERAL", **content}
+    if tool_name == "slack_reply_thread":
+        args["thread_ts"] = parent["ts"]
+    before = slack_conn.execute("SELECT COUNT(*) FROM slack_messages").fetchone()[0]
+
+    assert await tools[tool_name].handler(slack_conn, args) == {"ok": False, "error": error}
+    assert slack_conn.execute("SELECT COUNT(*) FROM slack_messages").fetchone()[0] == before
+
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "Valid blocks"}}]
+    valid_args = {key: value for key, value in args.items() if key in {"channel", "thread_ts"}}
+    valid = await tools[tool_name].handler(slack_conn, {**valid_args, "blocks": json.dumps(blocks)})
+    assert valid["ok"] is True
+    assert _as_dict(valid["message"])["blocks"] == blocks
+
+
+@pytest.mark.parametrize(
+    ("form", "error"),
+    [
+        ({"text": "hello", "blocks": "not-json"}, "invalid_blocks_format"),
+        ({"text": "hello", "attachments": "not-json"}, "invalid_arguments"),
+        ({"blocks": "[]"}, "no_text"),
+        ({"attachments": "[]"}, "no_text"),
+    ],
+)
+async def test_slack_form_post_rejects_invalid_message_content(
+    slack_conn: sqlite3.Connection, form: dict[str, str], error: str
+) -> None:
+    app = FastAPI()
+    app.include_router(SlackTwin().build_router(lambda: slack_conn))
+    before = slack_conn.execute("SELECT COUNT(*) FROM slack_messages").fetchone()[0]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": "Bearer xoxb-veritwin-local"},
+    ) as http:
+        response = await http.post("/api/chat.postMessage", data={"channel": "C01GENERAL", **form})
+        assert response.status_code == 200
+        assert response.json() == {"ok": False, "error": error}
+        assert slack_conn.execute("SELECT COUNT(*) FROM slack_messages").fetchone()[0] == before
+        history = await http.get("/api/conversations.history", params={"channel": "C01GENERAL"})
+        assert history.status_code == 200
+        assert history.json()["ok"] is True
+
+
+async def test_slack_mcp_reaction_with_spaces_inside_colons(
+    slack_conn: sqlite3.Connection,
+) -> None:
+    tools = {tool.name: tool for tool in SlackTwin().mcp_tools()}
+    parent = await tools["slack_post_message"].handler(
+        slack_conn, {"channel": "C01GENERAL", "text": "Parent"}
+    )
+    result = await tools["slack_add_reaction"].handler(
+        slack_conn,
+        {"channel": "C01GENERAL", "timestamp": parent["ts"], "name": ":   :"},
+    )
+    assert result == {"ok": False, "error": "invalid_name"}
+    rows = slack_conn.execute(
+        "SELECT name FROM slack_reactions WHERE channel_id = ? AND message_ts = ?",
+        ("C01GENERAL", parent["ts"]),
+    ).fetchall()
+    assert rows == []
+
+
+@pytest.mark.parametrize(
+    ("method", "helper"),
+    [
+        ("conversations.list", "_list_channels"),
+        ("conversations.history", "_get_history"),
+        ("conversations.replies", "_get_replies"),
+        ("reactions.add", "_add_reaction"),
+    ],
+)
+async def test_slack_routes_forward_custom_error_status(
+    slack_conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    helper: str,
+) -> None:
+    def fail(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise SlackAPIError("invalid_auth", status_code=401)
+
+    monkeypatch.setattr(f"veritwin.twins.slack.twin.{helper}", fail)
+    app = FastAPI()
+    app.include_router(SlackTwin().build_router(lambda: slack_conn))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": "Bearer xoxb-veritwin-local"},
+    ) as http:
+        response = await http.post(f"/api/{method}", json={"channel": "C01GENERAL"})
+    assert response.status_code == 401
+    assert response.json() == {"ok": False, "error": "invalid_auth"}
