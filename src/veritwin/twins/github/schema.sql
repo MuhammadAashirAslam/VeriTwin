@@ -24,6 +24,29 @@ CREATE TABLE IF NOT EXISTS github_labels (
     UNIQUE (repo_id, name)
 );
 
+CREATE TABLE IF NOT EXISTS _vt_github_comment_seq (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    next_id INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS github_milestones (
+    id INTEGER PRIMARY KEY,
+    repo_id INTEGER NOT NULL REFERENCES github_repos (id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    creator TEXT NOT NULL DEFAULT 'system',
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'closed')),
+    due_on TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    closed_at TEXT,
+    UNIQUE (repo_id, number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_milestones_repo_state
+    ON github_milestones (repo_id, state);
+
 CREATE TABLE IF NOT EXISTS github_issues (
     id INTEGER PRIMARY KEY,
     repo_id INTEGER NOT NULL REFERENCES github_repos (id) ON DELETE CASCADE,
@@ -38,6 +61,7 @@ CREATE TABLE IF NOT EXISTS github_issues (
     closed_at TEXT,
     closed_by TEXT,
     state_reason TEXT,
+    milestone_number INTEGER,
     UNIQUE (repo_id, number)
 );
 
@@ -84,6 +108,24 @@ CREATE TABLE IF NOT EXISTS github_pull_requests (
 CREATE INDEX IF NOT EXISTS idx_github_pull_requests_repo_state
     ON github_pull_requests (repo_id, state);
 
+CREATE TABLE IF NOT EXISTS github_pr_labels (
+    pr_id INTEGER NOT NULL REFERENCES github_pull_requests (id) ON DELETE CASCADE,
+    label_id INTEGER NOT NULL REFERENCES github_labels (id) ON DELETE CASCADE,
+    PRIMARY KEY (pr_id, label_id)
+);
+
+CREATE TABLE IF NOT EXISTS github_pr_issue_comments (
+    id INTEGER PRIMARY KEY,
+    pr_id INTEGER NOT NULL REFERENCES github_pull_requests (id) ON DELETE CASCADE,
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_pr_issue_comments_pr
+    ON github_pr_issue_comments (pr_id);
+
 CREATE TABLE IF NOT EXISTS github_pr_reviews (
     id INTEGER PRIMARY KEY,
     pr_id INTEGER NOT NULL REFERENCES github_pull_requests (id) ON DELETE CASCADE,
@@ -95,6 +137,21 @@ CREATE TABLE IF NOT EXISTS github_pr_reviews (
 
 CREATE INDEX IF NOT EXISTS idx_github_pr_reviews_pr
     ON github_pr_reviews (pr_id);
+
+-- Inline comments. The author and pull request come from the parent review.
+CREATE TABLE IF NOT EXISTS github_pr_review_comments (
+    id INTEGER PRIMARY KEY,
+    review_id INTEGER NOT NULL REFERENCES github_pr_reviews (id) ON DELETE CASCADE,
+    path TEXT,
+    line INTEGER,
+    position INTEGER,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_pr_review_comments_review
+    ON github_pr_review_comments (review_id);
 
 CREATE TABLE IF NOT EXISTS github_repo_files (
     id INTEGER PRIMARY KEY,

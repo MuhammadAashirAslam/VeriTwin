@@ -30,14 +30,51 @@ jobs:
             const issue_number = context.payload.issue.number;
             const commenter = context.payload.comment.user.login;
             const comment_id = context.payload.comment.id;
-            const firstLine = (context.payload.comment.body || "").trim().split(/\r?\n/, 1)[0].trim();
-            const match = /^\/(assign|unassign)$/i.exec(firstLine);
-            if (!match) {
-              core.info(`Ignoring comment that is not a standalone command: ${firstLine}`);
+            const lines = (context.payload.comment.body || "").split(/\r?\n/);
+            const commands = new Set();
+            let fenceChar = "";
+            let fenceLen = 0;
+
+            for (const line of lines) {
+              if (fenceChar) {
+                const closePattern = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}\\s*$`);
+                if (closePattern.test(line)) {
+                  fenceChar = "";
+                  fenceLen = 0;
+                }
+                continue;
+              }
+
+              const trimmed = line.trim();
+              if (trimmed.startsWith(">")) {
+                continue;
+              }
+
+              const backtickOpen = /^ {0,3}(`{3,})[^`]*$/.exec(line);
+              const tildeOpen = /^ {0,3}(~{3,}).*$/.exec(line);
+              const fenceOpen = backtickOpen || tildeOpen;
+              if (fenceOpen) {
+                fenceChar = fenceOpen[1][0];
+                fenceLen = fenceOpen[1].length;
+                continue;
+              }
+
+              const match = /^\/(assign|unassign)$/i.exec(trimmed);
+              if (match) {
+                commands.add(match[1].toLowerCase());
+              }
+            }
+
+            if (commands.size !== 1) {
+              core.info(
+                commands.size === 0
+                  ? "Ignoring comment without a standalone /assign or /unassign command."
+                  : "Ignoring comment containing both /assign and /unassign commands."
+              );
               return;
             }
 
-            const command = match[1].toLowerCase();
+            const command = [...commands][0];
             // Refetch live issue state so concurrent claims do not race.
             const { data: issue } = await github.rest.issues.get({
               owner,
@@ -67,6 +104,13 @@ jobs:
             if (command === "assign") {
               if (issue.state !== "open") {
                 await reply(`@${commenter} this issue is closed, so it cannot be assigned.`);
+                return;
+              }
+              const isParent = (issue.labels || []).some((l) => l.name === "parent");
+              if (isParent) {
+                await reply(
+                  `@${commenter} this is a parent tracking issue and cannot be assigned. Please pick one of its open sub-issues instead.`
+                );
                 return;
               }
               if (assignees.includes(commenter)) {

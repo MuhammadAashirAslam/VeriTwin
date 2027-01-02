@@ -135,8 +135,22 @@ print(issue["title"], comment["id"])
 
 Supported GitHub routes under `/github`: `/user/repos`, `/users/{owner}/repos`,
 `/repos/{owner}/{repo}`, labels (including issue labels), issues, issue comments,
-pull requests, PR `/merge`, `/reviews` and `/comments`, `/contents/{path}`,
-`/git/trees/{sha}`, and `/raw/{owner}/{repo}/{ref}/{path}`.
+pull requests, `/pulls/{pull_number}/merge`, `/pulls/{pull_number}/comments`,
+`/pulls/{pull_number}/reviews` (plus `/{review_id}` and `/{review_id}/dismissals`),
+`/contents/{path}`, `/git/trees/{sha}`, `/raw/{owner}/{repo}/{ref}/{path}`, and
+`/graphql`.
+
+`POST /github/graphql` needs a token and shares its tables and node ids with REST.
+It supports:
+
+- Queries: `viewer` and `repository(owner, name)` with `issue`, `pullRequest`,
+  `issueOrPullRequest`, `issues`, `pullRequests`, `labels`, `ref`, and
+  `defaultBranchRef`. Lists are paged with `first`/`after` or `last`/`before`.
+- Mutations: `addComment` and `createCommitOnBranch`. Read `expectedHeadOid` from
+  `defaultBranchRef { target { oid } }`; a stale one is refused with `STALE_DATA`.
+
+Variables, aliases, fragments, `@include`, and `@skip` work. Introspection
+(`__schema`, `__type`) does not.
 
 ## Host Routing, Chaos, Webhooks, and Verdicts
 
