@@ -675,6 +675,8 @@ class WebhookDispatcher:
         """
         if not committed_but_failed and not (200 <= status_code < 300):
             return []
+        if _mapping_field(resp_body, "_twin_stub") is True:
+            return []
 
         mapped_events = self.events_for_http(service, method, path, req_body, resp_body)
         if not mapped_events:
@@ -815,16 +817,19 @@ class WebhookMiddleware:
 
         status_code = 500
         resp_content_type: str | None = None
+        is_stub = False
         response_chunks: list[bytes] = []
 
         async def capture_send(message: dict[str, Any]) -> None:
-            nonlocal status_code, resp_content_type
+            nonlocal status_code, resp_content_type, is_stub
             if message["type"] == "http.response.start":
                 status_code = int(message.get("status", 500))
                 for key, val in message.get("headers", []):
-                    if key.lower() == b"content-type":
+                    lower_key = key.lower()
+                    if lower_key == b"content-type":
                         resp_content_type = val.decode("latin-1")
-                        break
+                    elif lower_key == b"x-twin-stub" and val.decode("latin-1").lower() == "true":
+                        is_stub = True
             elif message["type"] == "http.response.body":
                 chunk = message.get("body", b"")
                 if chunk:
@@ -834,7 +839,7 @@ class WebhookMiddleware:
         await self.app(scope, replay_receive, capture_send)
 
         committed_but_failed = scope.get("veritwin.committed_but_failed") is True
-        if (200 <= status_code < 300) or committed_but_failed:
+        if not is_stub and ((200 <= status_code < 300) or committed_but_failed):
             req_body = _decode_body(request_bytes, req_content_type)
             if committed_but_failed:
                 # The client got an injected failure; the event must describe what was committed.
