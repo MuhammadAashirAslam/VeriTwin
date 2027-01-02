@@ -108,6 +108,7 @@ def serialize_email(row: sqlite3.Row) -> dict[str, Any]:
         "domain_id": row["domain_id"],
         "created_at": str(row["created_at"]),
         "last_event": str(row["last_event"]),
+        "scheduled_at": row["scheduled_at"],
     }
 
 
