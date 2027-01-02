@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generate a runnable resource catalog and conformance test with `veritwin scaffold`.
 - Slack twin: `chat.postMessage`, `chat.update`, `chat.delete` and
   `chat.postEphemeral`, with Block Kit JSON and thread replies.
+- Slack twin: `conversations.list`, `conversations.info`, `conversations.create`,
+  `conversations.archive`, `conversations.join`, `conversations.leave`,
+  `conversations.members`, `conversations.open`, `conversations.history`, and
+  `conversations.replies`, with membership enforcement, cursor pagination, and
+  hydrated thread/edited/reaction message metadata.
 
 ## [0.2.0] - 2027-01-02
 
