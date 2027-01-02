@@ -52,8 +52,12 @@ uv run veritwin ui
 uv run veritwin test scenarios/demo_refund_cap.yaml --trials 3 --atif-dir .veritwin/atif
 
 # Run the 10-scenario benchmark suite with built-in agent profiles
-uv run veritwin bench --scenarios-dir scenarios/benchmark_v01 --trials 3 --profile policy-hardened
+uv run veritwin bench --trials 3 --profile policy-hardened
 ```
+
+After installing the wheel, `veritwin bench --trials 1` also works outside a
+checkout. With no `--scenarios-dir`, the CLI prefers a local benchmark directory
+and otherwise uses the bundled scenarios.
 
 ---
 

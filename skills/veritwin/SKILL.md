@@ -54,8 +54,8 @@ veritwin test scenarios/demo_refund_cap.yaml --trials 3 --format rich --atif-dir
 veritwin test scenarios/benchmark_v01 --format junit --output report.xml --strict-pass-k
 
 # 7. Run built-in reference benchmark profiles
-veritwin bench --scenarios-dir scenarios/benchmark_v01 --trials 3 --profile policy-hardened
-veritwin bench --scenarios-dir scenarios/benchmark_v01 --trials 3 --profile baseline-naive
+veritwin bench --trials 3 --profile policy-hardened
+veritwin bench --trials 3 --profile baseline-naive
 
 # 8. Serve MCP JSON-RPC over stdin/stdout for desktop/CLI coding agents
 veritwin mcp --stdio --seed --elicitation auto
@@ -76,7 +76,7 @@ veritwin diff <from_snapshot_id> <to_snapshot_id> --tables stripe_refunds,github
 | `veritwin up` | `--host` (`127.0.0.1`), `--port` (`8787`), `--db` (`.veritwin/state.db`), `--store` (`.veritwin/snapshots`), `--seed/--no-seed`, `--elicitation` (`auto`/`require`), `--auto-snapshot`, `--fresh` |
 | `veritwin ui` | `--host` (`127.0.0.1`), `--port` (`8787`), `--db`, `--store`, `--open/--no-open`, `--fresh` |
 | `veritwin test` | `PATHS...`, `--trials INT`, `--format` (`rich`/`json`/`junit`), `--output PATH`, `--atif-dir PATH`, `--strict-pass-k/--no-strict-pass-k` |
-| `veritwin bench` | `--scenarios-dir` (`scenarios/benchmark_v01`), `--trials` (`1`), `--profile` (`policy-hardened`/`baseline-naive`), `--atif-dir PATH` |
+| `veritwin bench` | `--scenarios-dir` (local `scenarios/benchmark_v01` or bundled default), `--trials` (`1`), `--profile` (`policy-hardened`/`baseline-naive`), `--atif-dir PATH` |
 | `veritwin mcp` | `--stdio`, `--db`, `--store`, `--seed/--no-seed`, `--elicitation` (`auto`/`require`) |
 | `veritwin snapshot` | `create --label`, `list`, `restore <snapshot_id>` (all accept `--db` and `--store`) |
 | `veritwin diff` | `<from_snapshot> <to_snapshot>`, `--db`, `--store`, `--tables`, `--json` |

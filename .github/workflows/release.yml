@@ -90,6 +90,19 @@ jobs:
         run: |
           set -euo pipefail
           WHEEL=$(ls dist/veritwin-*.whl | head -n 1)
+          python - "$WHEEL" <<'PY'
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          expected = {
+              f"veritwin/_bundled/benchmark_v01/{path.name}"
+              for path in Path("scenarios/benchmark_v01").glob("*.yaml")
+          }
+          with ZipFile(sys.argv[1]) as wheel:
+              assert len(expected) == 10, expected
+              assert expected <= set(wheel.namelist()), "Missing bundled benchmark YAML files"
+          PY
           TMP_ENV=$(mktemp -d)
           trap 'rm -rf "$TMP_ENV"' EXIT
           uv venv --python 3.12 "$TMP_ENV/venv"
@@ -98,6 +111,7 @@ jobs:
             cd "$TMP_ENV"
             "$TMP_ENV/venv/bin/veritwin" version
             "$TMP_ENV/venv/bin/veritwin" demo
+            "$TMP_ENV/venv/bin/veritwin" bench --trials 1
           )
 
       - name: Upload distribution artifacts

@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `conversations.replies`, with membership enforcement, cursor pagination, and
   hydrated thread/edited/reaction message metadata.
 
+### Fixed
+
+- Bundle the benchmark scenarios in the wheel so `veritwin bench` works outside
+  a checkout, while retaining explicit custom-directory validation.
+
 ## [0.2.0] - 2027-01-02
 
 ### Added
