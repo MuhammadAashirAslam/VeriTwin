@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import fnmatch
 import hashlib
 import hmac
@@ -14,11 +15,12 @@ import urllib.request
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-type WebhookSigningScheme = Literal["stripe", "github", "slack", "veritwin"]
+type WebhookSigningScheme = Literal["stripe", "github", "slack", "svix", "resend", "veritwin"]
 type WebhookSender = Callable[[str, dict[str, str], bytes, float], int]
 type ASGIApp = Callable[
     [
@@ -202,6 +204,56 @@ def verify_slack_webhook(
     return hmac.compare_digest(expected, signature)
 
 
+def _decode_svix_secret(secret: str) -> bytes:
+    raw = secret[6:] if secret.startswith("whsec_") else secret
+    try:
+        padded = raw + "=" * (-len(raw) % 4)
+        return base64.b64decode(padded, validate=True)
+    except Exception:
+        return secret.encode("utf-8")
+
+
+def sign_svix_webhook(
+    secret: str,
+    msg_id: str,
+    timestamp: int | str,
+    raw_body: bytes,
+) -> str:
+    """Compute a Svix/Resend-compatible ``svix-signature`` header value."""
+    signed_content = f"{msg_id}.{timestamp}.".encode() + raw_body
+    digest = hmac.new(_decode_svix_secret(secret), signed_content, hashlib.sha256).digest()
+    encoded = base64.b64encode(digest).decode("ascii")
+    return f"v1,{encoded}"
+
+
+def verify_svix_webhook(
+    secret: str,
+    msg_id: str,
+    timestamp: int | str,
+    signature: str,
+    raw_body: bytes,
+    *,
+    tolerance_seconds: int | None = None,
+    now: int | None = None,
+) -> bool:
+    """Verify a Svix/Resend ``svix-signature`` header using constant-time comparison."""
+    try:
+        ts_int = int(timestamp)
+    except (TypeError, ValueError):
+        return False
+
+    if tolerance_seconds is not None:
+        current = now if now is not None else int(time.time())
+        if abs(current - ts_int) > tolerance_seconds:
+            return False
+
+    expected = sign_svix_webhook(secret, msg_id, ts_int, raw_body)
+    candidates = [part.strip() for part in signature.split() if part.strip()]
+    return any(
+        cand.startswith("v1,") and hmac.compare_digest(expected, cand) for cand in candidates
+    )
+
+
 def _default_sender(url: str, headers: dict[str, str], body: bytes, timeout: float) -> int:
     request = urllib.request.Request(url=url, data=body, headers=headers, method="POST")
     try:
@@ -329,6 +381,100 @@ def _slack_events(
         data_obj = resp_body if resp_body is not None else req_body
         event = {"type": "channel.created", "data": data_obj if data_obj is not None else {}}
         return [("channel.created", _slack_event_envelope(event, timestamp))]
+    return []
+
+
+def _is_resend_bounce_recipient(address: str) -> bool:
+    lowered = address.strip().lower()
+    if "<" in lowered and lowered.endswith(">"):
+        lowered = lowered.split("<", 1)[1][:-1].strip()
+    if "@" not in lowered:
+        return False
+    local, domain = lowered.split("@", 1)
+    if domain == "bounce.resend.dev":
+        return True
+    return domain == "resend.dev" and (local == "bounce" or local.startswith("bounced"))
+
+
+def _resend_recipients(req_body: Any, resp_body: Any) -> list[str]:
+    recipients: list[str] = []
+    for key in ("to", "cc", "bcc"):
+        val = _mapping_field(resp_body, key)
+        if val is None:
+            val = _mapping_field(req_body, key)
+        if isinstance(val, str) and val.strip():
+            recipients.append(val.strip())
+        elif isinstance(val, list):
+            recipients.extend(str(item).strip() for item in val if str(item).strip())
+    return recipients
+
+
+def _resend_event_envelope(
+    event_type: str,
+    email_data: dict[str, Any],
+    timestamp: int,
+) -> dict[str, Any]:
+    created_at = datetime.fromtimestamp(timestamp, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "type": event_type,
+        "created_at": created_at,
+        "data": email_data,
+    }
+
+
+def _resend_events(
+    method: str,
+    segments: list[str],
+    req_body: Any,
+    resp_body: Any,
+    timestamp: int,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Map a Resend REST call to signed webhook event envelopes."""
+    if method != "POST" or not segments:
+        return []
+    if _mapping_field(resp_body, "statusCode") is not None:
+        return []
+
+    if segments == ["emails"]:
+        email_id = str(_mapping_field(resp_body, "id") or f"em_{uuid.uuid4().hex[:16]}")
+        recipients = _resend_recipients(req_body, resp_body)
+        base_data: dict[str, Any] = {
+            "email_id": email_id,
+            "from": _mapping_field(resp_body, "from") or _mapping_field(req_body, "from"),
+            "to": recipients,
+            "subject": _mapping_field(resp_body, "subject") or _mapping_field(req_body, "subject"),
+            "created_at": _mapping_field(resp_body, "created_at")
+            or datetime.fromtimestamp(timestamp, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        events: list[tuple[str, dict[str, Any]]] = [
+            ("email.sent", _resend_event_envelope("email.sent", dict(base_data), timestamp))
+        ]
+        if any(_is_resend_bounce_recipient(addr) for addr in recipients):
+            bounced_data = {
+                **base_data,
+                "bounce": {"message": "The recipient address bounced."},
+            }
+            events.append(
+                ("email.bounced", _resend_event_envelope("email.bounced", bounced_data, timestamp))
+            )
+        else:
+            events.append(
+                (
+                    "email.delivered",
+                    _resend_event_envelope("email.delivered", dict(base_data), timestamp),
+                )
+            )
+        return events
+
+    if len(segments) == 3 and segments[0] == "emails" and segments[2] == "cancel":
+        email_id = segments[1]
+        return [
+            (
+                "email.canceled",
+                _resend_event_envelope("email.canceled", {"email_id": email_id}, timestamp),
+            )
+        ]
+
     return []
 
 
@@ -589,6 +735,9 @@ class WebhookDispatcher:
         if svc == "slack":
             return _slack_events(upper_method, segments, req_body, resp_body, now_ts)
 
+        if svc == "resend":
+            return _resend_events(upper_method, segments, req_body, resp_body, now_ts)
+
         return events
 
     def _resolve_scheme(self, sub: WebhookSubscription, service: str) -> WebhookSigningScheme:
@@ -601,6 +750,8 @@ class WebhookDispatcher:
             return "github"
         if svc == "slack":
             return "slack"
+        if svc == "resend":
+            return "svix"
         return "veritwin"
 
     def _build_headers(
@@ -634,6 +785,12 @@ class WebhookDispatcher:
             sig_value = sign_slack_webhook(sub.secret, ts, raw_body)
             headers[sig_header] = sig_value
             headers["X-Slack-Request-Timestamp"] = str(ts)
+        elif scheme in {"svix", "resend"}:
+            sig_header = "svix-signature"
+            sig_value = sign_svix_webhook(sub.secret, delivery_id, ts, raw_body)
+            headers["svix-id"] = delivery_id
+            headers["svix-timestamp"] = str(ts)
+            headers[sig_header] = sig_value
         else:
             sig_header = "X-VeriTwin-Signature"
             sig_value = sign_github_webhook(sub.secret, raw_body)
@@ -867,7 +1024,9 @@ __all__ = [
     "sign_github_webhook",
     "sign_slack_webhook",
     "sign_stripe_webhook",
+    "sign_svix_webhook",
     "verify_github_webhook",
     "verify_slack_webhook",
     "verify_stripe_webhook",
+    "verify_svix_webhook",
 ]
