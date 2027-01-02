@@ -303,6 +303,7 @@ async def test_stubbed_slack_routes_send_no_webhooks_even_with_commit_then_fail(
             )
             assert created.status_code == 201
 
+            slack_headers = {"Authorization": "Bearer xoxb-test-token"}
             for path, payload in (
                 ("/slack/api/chat.postMessage", {"channel": "C02BILLING", "text": "hello"}),
                 (
@@ -310,7 +311,7 @@ async def test_stubbed_slack_routes_send_no_webhooks_even_with_commit_then_fail(
                     {"channel": "C02BILLING", "name": "eyes", "timestamp": TS},
                 ),
             ):
-                resp = await http.post(path, json=payload)
+                resp = await http.post(path, json=payload, headers=slack_headers)
                 assert resp.status_code == 200
                 assert resp.headers.get("x-twin-stub") == "true"
                 assert resp.json()["_twin_stub"] is True
@@ -323,7 +324,7 @@ async def test_stubbed_slack_routes_send_no_webhooks_even_with_commit_then_fail(
                     {"channel": "C02BILLING", "name": "eyes", "timestamp": TS},
                 ),
             ):
-                resp = await http.post(path, json=payload)
+                resp = await http.post(path, json=payload, headers=slack_headers)
                 assert resp.status_code == 200
                 assert resp.headers.get("x-twin-stub") == "true"
                 assert "x-veritwin-fault" not in resp.headers
