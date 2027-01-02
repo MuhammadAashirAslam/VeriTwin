@@ -48,6 +48,47 @@ _VALID_STATE_REASONS: frozenset[str] = frozenset(
 )
 
 
+def _ensure_github_pr_reviews_dismissed_check(conn: sqlite3.Connection) -> None:
+    """Rebuild legacy github_pr_reviews tables whose CHECK constraint omits DISMISSED."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'github_pr_reviews'"
+    ).fetchone()
+    if row is None or row[0] is None or "'DISMISSED'" in str(row[0]):
+        return
+
+    fk_row = conn.execute("PRAGMA foreign_keys").fetchone()
+    fk_enabled = bool(fk_row[0]) if fk_row is not None else True
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN")
+        conn.execute(
+            "CREATE TABLE github_pr_reviews_migrated ("
+            "id INTEGER PRIMARY KEY, "
+            "pr_id INTEGER NOT NULL REFERENCES github_pull_requests (id) ON DELETE CASCADE, "
+            "author TEXT NOT NULL, "
+            "state TEXT NOT NULL CHECK "
+            "(state IN ('APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED')), "
+            "body TEXT NOT NULL DEFAULT '', "
+            "submitted_at TEXT NOT NULL"
+            ")"
+        )
+        conn.execute(
+            "INSERT INTO github_pr_reviews_migrated (id, pr_id, author, state, body, submitted_at) "
+            "SELECT id, pr_id, author, state, body, submitted_at FROM github_pr_reviews"
+        )
+        conn.execute("DROP TABLE github_pr_reviews")
+        conn.execute("ALTER TABLE github_pr_reviews_migrated RENAME TO github_pr_reviews")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_github_pr_reviews_pr ON github_pr_reviews (pr_id)"
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON" if fk_enabled else "PRAGMA foreign_keys = OFF")
+
+
 def _ensure_github_issue_columns(conn: sqlite3.Connection) -> None:
     """Idempotently add newer github_issues columns for pre-existing SQLite databases."""
     existing_cols = {
@@ -482,7 +523,10 @@ def _serialize_pr_row(
     return serialize_pull_request(
         pr_row,
         repo_full_name=repo_full_name,
-        repo_payload=serialize_repo(repo_row),
+        repo_payload=serialize_repo(
+            repo_row,
+            open_issues_count=_count_open_issues(conn, repo_id),
+        ),
         labels=_fetch_pr_labels(conn, pr_id, repo_full_name=repo_full_name),
         comments_count=comments_count,
         review_comments_count=review_comments_count,
@@ -1610,26 +1654,25 @@ def _create_pr_comment_record(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     raw_body = payload.get("body")
-    if raw_body is None or not str(raw_body).strip():
-        raise GitHubAPIError(
-            422,
-            "Validation Failed",
-            errors=[{"resource": "PullRequestComment", "field": "body", "code": "missing_field"}],
-        )
-    body = str(raw_body)
+    if raw_body is None:
+        raise _review_comment_error("body", "missing_field")
+    if not isinstance(raw_body, str) or not raw_body.strip():
+        raise _review_comment_error("body", "invalid")
+    body = raw_body
+
     raw_path = payload.get("path")
-    path = str(raw_path).strip() if raw_path is not None and str(raw_path).strip() else None
+    path: str | None = None
+    if raw_path is not None:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise _review_comment_error("path", "invalid")
+        path = raw_path.strip()
+
     raw_line = payload.get("line")
     line: int | None = None
     if raw_line is not None:
-        try:
-            line = int(raw_line)
-        except (TypeError, ValueError) as exc:
-            raise GitHubAPIError(
-                422,
-                "Validation Failed",
-                errors=[{"resource": "PullRequestComment", "field": "line", "code": "invalid"}],
-            ) from exc
+        if type(raw_line) is not int or not 1 <= raw_line <= _MAX_DIFF_POSITION:
+            raise _review_comment_error("line", "invalid")
+        line = raw_line
 
     repo_id = int(repo_row["id"])
     pr_row = _require_pr(conn, repo_id, pull_number)
@@ -1898,6 +1941,7 @@ class GitHubTwin(BaseTwin):
             raise ValueError(f"Twin {self.meta.name!r} returned empty schema_sql().")
         conn.executescript(ddl)
         _ensure_github_issue_columns(conn)
+        _ensure_github_pr_reviews_dismissed_check(conn)
         if fixture is not None:
             self.seed(conn, fixture)
             conn.commit()
@@ -2364,7 +2408,7 @@ class GitHubTwin(BaseTwin):
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
-        @router.delete("/repos/{owner}/{repo}/labels/{name}")
+        @router.delete("/repos/{owner}/{repo}/labels/{name:path}")
         async def delete_label(owner: str, repo: str, name: str, request: Request) -> Response:
             try:
                 resolve_github_actor(request.headers.get("authorization"), required=True)
@@ -2652,13 +2696,14 @@ class GitHubTwin(BaseTwin):
                 items = [_serialize_milestone_row(conn, repo_row, r) for r in rows]
                 reverse = dir_key == "desc"
                 if sort_key == "completeness":
-                    items.sort(
-                        key=lambda m: (
-                            int(m["closed_issues"]) + int(m["open_issues"]),
-                            int(m["number"]),
-                        ),
-                        reverse=reverse,
-                    )
+
+                    def _completeness_key(m: dict[str, Any]) -> tuple[float, int]:
+                        closed_count = int(m["closed_issues"])
+                        total_count = closed_count + int(m["open_issues"])
+                        ratio = closed_count / total_count if total_count > 0 else 0.0
+                        return (ratio, int(m["number"]))
+
+                    items.sort(key=_completeness_key, reverse=reverse)
                 else:
                     dated = [m for m in items if m["due_on"] is not None]
                     undated = [m for m in items if m["due_on"] is None]
@@ -2924,7 +2969,7 @@ class GitHubTwin(BaseTwin):
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
-        @router.delete("/repos/{owner}/{repo}/issues/{issue_number}/labels/{name}")
+        @router.delete("/repos/{owner}/{repo}/issues/{issue_number}/labels/{name:path}")
         async def remove_issue_label(
             owner: str,
             repo: str,

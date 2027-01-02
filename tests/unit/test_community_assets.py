@@ -149,6 +149,7 @@ def test_assign_and_welcome_workflows_are_fork_safe_yaml() -> None:
         "/unassign",
         'startsWith(">")',
         "commands.size !== 1",
+        'l.name === "parent"',
     ):
         assert snippet in assign_raw, f"Missing {snippet!r} in assign.yml"
 

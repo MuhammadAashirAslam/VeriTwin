@@ -778,6 +778,7 @@ __all__ = [
     "GITHUB_API_VERSION",
     "GITHUB_DOCS_URL",
     "GitHubAPIError",
+    "branch_head_sha",
     "build_link_header",
     "compute_blob_sha",
     "github_headers",
@@ -793,5 +794,6 @@ __all__ = [
     "serialize_repo",
     "serialize_repo_file",
     "serialize_review",
+    "serialize_user",
     "utc_now_iso",
 ]

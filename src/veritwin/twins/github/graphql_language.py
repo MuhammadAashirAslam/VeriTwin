@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -384,7 +385,10 @@ class _Parser:
             case "int":
                 return int(token.text)
             case "float":
-                return float(token.text)
+                val = float(token.text)
+                if not math.isfinite(val):
+                    raise GraphQLError("Float is out of range", pos=token.pos)
+                return val
             case "string":
                 return _unescape(token.text, token.pos)
             case "block":

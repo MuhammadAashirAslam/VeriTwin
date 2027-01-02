@@ -20,6 +20,7 @@ from veritwin.core.contracts import BaseTwin, MCPToolSpec, TwinMeta
 from veritwin.core.registry import TwinRegistry
 from veritwin.core.webhooks import verify_slack_webhook
 from veritwin.server import ServerConfig, VeriTwinRuntime, create_app
+from veritwin.twins.slack import SlackTwin, get_slack_seed
 
 SECRET = "slack-signing-secret-for-tests"
 TS = "1735690000.000300"
@@ -279,3 +280,68 @@ async def test_commit_then_fail_sends_nothing_when_slack_rejected_the_call(
     assert response.status_code == 503
     assert receiver.requests == []
     assert await _deliveries(client) == []
+
+
+async def test_stubbed_slack_routes_send_no_webhooks_even_with_commit_then_fail(
+    tmp_path: Path,
+    receiver: Receiver,
+) -> None:
+    registry = TwinRegistry()
+    registry.register(SlackTwin())
+    config = ServerConfig(
+        db_path=tmp_path / "stub_slack.db",
+        store_dir=tmp_path / "snapshots",
+        seeds={"slack": get_slack_seed("default")},
+    )
+    runtime = VeriTwinRuntime(config, registry=registry)
+    app = create_app(runtime=runtime)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as http:
+        try:
+            created = await http.post(
+                "/_veritwin/webhooks",
+                json={"url": receiver.url, "service": "slack", "secret": SECRET},
+            )
+            assert created.status_code == 201
+
+            slack_headers = {"Authorization": "Bearer xoxb-test-token"}
+            for path, payload in (
+                ("/slack/api/chat.postMessage", {"channel": "C02BILLING", "text": "hello"}),
+                (
+                    "/slack/api/reactions.add",
+                    {"channel": "C02BILLING", "name": "eyes", "timestamp": TS},
+                ),
+            ):
+                resp = await http.post(path, json=payload, headers=slack_headers)
+                assert resp.status_code == 200
+                assert resp.headers.get("x-twin-stub") == "true"
+                assert resp.json()["_twin_stub"] is True
+
+            await _fail_after_commit(http, "/slack/api/*")
+            for path, payload in (
+                ("/slack/api/chat.postMessage", {"channel": "C02BILLING", "text": "under chaos"}),
+                (
+                    "/slack/api/reactions.add",
+                    {"channel": "C02BILLING", "name": "eyes", "timestamp": TS},
+                ),
+            ):
+                resp = await http.post(path, json=payload, headers=slack_headers)
+                assert resp.status_code == 200
+                assert resp.headers.get("x-twin-stub") == "true"
+                assert "x-veritwin-fault" not in resp.headers
+
+            assert receiver.requests == []
+            assert await _deliveries(http) == []
+
+            # Direct dispatcher guard also suppresses stub payloads under committed_but_failed.
+            direct = runtime.webhooks.dispatch_http_mutation(
+                service="slack",
+                method="POST",
+                path="/slack/api/chat.postMessage",
+                req_body={"channel": "C02BILLING", "text": "stub"},
+                resp_body={"ok": True, "_twin_stub": True, "_twin_planned": False},
+                committed_but_failed=True,
+            )
+            assert direct == []
+            assert receiver.requests == []
+        finally:
+            runtime.close()

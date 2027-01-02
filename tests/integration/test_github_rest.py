@@ -1471,3 +1471,254 @@ async def test_github_milestone_sorting_pagination_and_reopen(
             headers=auth,
         )
         assert invalid.status_code == 422, bad
+
+
+async def test_github_stale_db_migrates_pr_review_dismissed_check() -> None:
+    conn = sqlite3.connect(":memory:")
+    configure_sqlite_connection(conn)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE github_repos (
+                id INTEGER PRIMARY KEY,
+                owner TEXT NOT NULL,
+                name TEXT NOT NULL,
+                full_name TEXT NOT NULL UNIQUE,
+                description TEXT NOT NULL DEFAULT '',
+                private INTEGER NOT NULL DEFAULT 0,
+                default_branch TEXT NOT NULL DEFAULT 'main',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE github_issues (
+                id INTEGER PRIMARY KEY,
+                repo_id INTEGER NOT NULL REFERENCES github_repos (id) ON DELETE CASCADE,
+                number INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'closed')),
+                author TEXT NOT NULL,
+                assignee TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                closed_at TEXT,
+                UNIQUE (repo_id, number)
+            );
+            CREATE TABLE github_pull_requests (
+                id INTEGER PRIMARY KEY,
+                repo_id INTEGER NOT NULL REFERENCES github_repos (id) ON DELETE CASCADE,
+                number INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'closed')),
+                head_branch TEXT NOT NULL,
+                base_branch TEXT NOT NULL DEFAULT 'main',
+                author TEXT NOT NULL,
+                draft INTEGER NOT NULL DEFAULT 0,
+                merged INTEGER NOT NULL DEFAULT 0,
+                merged_at TEXT,
+                merge_commit_sha TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (repo_id, number)
+            );
+            CREATE TABLE github_pr_reviews (
+                id INTEGER PRIMARY KEY,
+                pr_id INTEGER NOT NULL REFERENCES github_pull_requests (id) ON DELETE CASCADE,
+                author TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (state IN ('APPROVED', 'CHANGES_REQUESTED', 'COMMENTED')),
+                body TEXT NOT NULL DEFAULT '',
+                submitted_at TEXT NOT NULL
+            );
+            INSERT INTO github_repos
+                (id, owner, name, full_name, description, private, default_branch,
+                 created_at, updated_at)
+            VALUES (1, 'acme', 'support', 'acme/support', '', 0, 'main',
+                    '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+            INSERT INTO github_pull_requests
+                (id, repo_id, number, title, body, state, head_branch, base_branch, author,
+                 draft, merged, created_at, updated_at)
+            VALUES (1, 1, 5, 'Legacy PR', '', 'open', 'fix/legacy', 'main', 'contributor',
+                    0, 0, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+            INSERT INTO github_pr_reviews (id, pr_id, author, state, body, submitted_at)
+            VALUES (10, 1, 'reviewer', 'APPROVED', 'Looks good', '2026-12-01T01:00:00Z');
+            """
+        )
+        twin = GitHubTwin()
+        twin.initialize(conn, None)
+
+        # Inline comments attached to the migrated review must stay intact after dismissal.
+        conn.execute(
+            "INSERT INTO github_pr_review_comments "
+            "(review_id, path, line, position, body, created_at, updated_at) "
+            "VALUES (10, 'src/app.py', 4, NULL, 'Nit on line 4', "
+            "'2026-12-01T01:00:00Z', '2026-12-01T01:00:00Z')"
+        )
+        conn.commit()
+
+        app = FastAPI()
+        app.include_router(twin.build_router(lambda: conn), prefix=twin.meta.mount_prefix)
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client:
+            auth = {"Authorization": "Bearer actor:maintainer"}
+            dismissed = await client.put(
+                "/github/repos/acme/support/pulls/5/reviews/10/dismissals",
+                json={"message": "Outdated after force push"},
+                headers=auth,
+            )
+            assert dismissed.status_code == 200
+            assert dismissed.json()["state"] == "DISMISSED"
+
+            comments = await client.get("/github/repos/acme/support/pulls/5/comments")
+            assert comments.status_code == 200
+            assert [c["body"] for c in comments.json()] == ["Nit on line 4"]
+    finally:
+        conn.close()
+
+
+async def test_github_delete_slashed_label_routes(github_env: GitHubClientEnv) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+
+    created_label = await client.post(
+        "/github/repos/acme/support/labels",
+        json={"name": "type/bug", "color": "d73a4a"},
+        headers=auth,
+    )
+    assert created_label.status_code == 201
+
+    issue = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "Issue with slashed label", "labels": ["type/bug"]},
+        headers=auth,
+    )
+    assert issue.status_code == 201
+    issue_num = int(issue.json()["number"])
+
+    pr = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "PR with slashed label", "head": "fix/slashed-label"},
+        headers=auth,
+    )
+    assert pr.status_code == 201
+    pr_num = int(pr.json()["number"])
+    pr_labeled = await client.post(
+        f"/github/repos/acme/support/issues/{pr_num}/labels",
+        json={"labels": ["type/bug"]},
+        headers=auth,
+    )
+    assert pr_labeled.status_code == 200
+
+    rm_issue = await client.delete(
+        f"/github/repos/acme/support/issues/{issue_num}/labels/type%2Fbug",
+        headers=auth,
+    )
+    assert rm_issue.status_code == 200
+    assert rm_issue.json() == []
+
+    rm_pr = await client.delete(
+        f"/github/repos/acme/support/issues/{pr_num}/labels/type%2Fbug",
+        headers=auth,
+    )
+    assert rm_pr.status_code == 200
+    assert rm_pr.json() == []
+
+    deleted = await client.delete(
+        "/github/repos/acme/support/labels/type%2Fbug",
+        headers=auth,
+    )
+    assert deleted.status_code == 204
+
+
+async def test_github_milestone_completeness_sort_and_pr_counts_and_comment_validation(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "token actor:triage-bot"}
+
+    # Create three milestones: #1 -> 0% (0/3), #2 -> 100% (2/2), #3 -> 50% (1/2).
+    for title in ("zero-pct", "full-pct", "half-pct"):
+        resp = await client.post(
+            "/github/repos/acme/support/milestones",
+            json={"title": title},
+            headers=auth,
+        )
+        assert resp.status_code == 201
+
+    for _ in range(3):
+        await client.post(
+            "/github/repos/acme/support/issues",
+            json={"title": "open-0", "milestone": 1},
+            headers=auth,
+        )
+    for _ in range(2):
+        created = await client.post(
+            "/github/repos/acme/support/issues",
+            json={"title": "closed-100", "milestone": 2},
+            headers=auth,
+        )
+        await client.patch(
+            f"/github/repos/acme/support/issues/{created.json()['number']}",
+            json={"state": "closed"},
+            headers=auth,
+        )
+    half_open = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "open-50", "milestone": 3},
+        headers=auth,
+    )
+    half_closed = await client.post(
+        "/github/repos/acme/support/issues",
+        json={"title": "closed-50", "milestone": 3},
+        headers=auth,
+    )
+    await client.patch(
+        f"/github/repos/acme/support/issues/{half_closed.json()['number']}",
+        json={"state": "closed"},
+        headers=auth,
+    )
+    assert half_open.status_code == 201
+
+    asc = await client.get(
+        "/github/repos/acme/support/milestones",
+        params={"sort": "completeness", "direction": "asc"},
+    )
+    assert [m["title"] for m in asc.json()] == ["zero-pct", "half-pct", "full-pct"]
+
+    desc = await client.get(
+        "/github/repos/acme/support/milestones",
+        params={"sort": "completeness", "direction": "desc"},
+    )
+    assert [m["title"] for m in desc.json()] == ["full-pct", "half-pct", "zero-pct"]
+
+    # PR head/base repo objects report live open_issues_count (4 open issues + 1 open PR = 5).
+    pr = await client.post(
+        "/github/repos/acme/support/pulls",
+        json={"title": "Count check PR", "head": "feat/counts"},
+        headers=auth,
+    )
+    assert pr.status_code == 201
+    pr_num = int(pr.json()["number"])
+    repo_count = (await client.get("/github/repos/acme/support")).json()["open_issues_count"]
+    pr_body = (await client.get(f"/github/repos/acme/support/pulls/{pr_num}")).json()
+    assert repo_count == 5
+    assert pr_body["head"]["repo"]["open_issues_count"] == repo_count
+    assert pr_body["base"]["repo"]["open_issues_count"] == repo_count
+
+    # Standalone PR comments reject invalid body/path/line types and out-of-range ints with 422.
+    for bad_payload in (
+        {"body": 123},
+        {"body": "ok", "path": ["a"]},
+        {"body": "ok", "line": True},
+        {"body": "ok", "line": 0},
+        {"body": "ok", "line": -1},
+        {"body": "ok", "line": 2**64},
+    ):
+        resp = await client.post(
+            f"/github/repos/acme/support/pulls/{pr_num}/comments",
+            json=bad_payload,
+            headers=auth,
+        )
+        assert resp.status_code == 422, bad_payload

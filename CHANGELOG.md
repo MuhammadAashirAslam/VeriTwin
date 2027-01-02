@@ -10,12 +10,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Generate a runnable resource catalog and conformance test with `veritwin scaffold`.
-- GitHub twin: `GET /pulls/{pull_number}/reviews/{review_id}` and
-  `PUT /pulls/{pull_number}/reviews/{review_id}/dismissals`.
+
+## [0.2.0] - 2027-01-02
+
+### Added
+
+- Stripe twin: expanded OpenAPI mutation routes (`DELETE /v1/products/{id}`,
+  `POST /v1/prices/{id}`, `POST /v1/payment_methods/{id}`,
+  `POST /v1/refunds/{id}`, `POST /v1/checkout/sessions/{id}`) and offline
+  40-case golden replay suite.
+- GitHub twin: `GET /pulls/{pull_number}/reviews/{review_id}`,
+  `PUT /pulls/{pull_number}/reviews/{review_id}/dismissals`, issue comment
+  edit/delete (`PATCH`/`DELETE`), repository milestones CRUD, label hex color
+  validation and `PATCH /labels/{name:path}`, PR-scoped issue labels and
+  comments without shadow issues, and extended offline golden contract tests.
 - `POST /github/graphql`: `viewer` and `repository` queries plus the `addComment`
   and `createCommitOnBranch` mutations, on the same tables and node ids as REST.
+- Resend twin plugin scaffold (`src/veritwin/twins/resend/`) with 6 SQLite
+  tables, hashed API keys, default seeds, read routes, and MCP tools.
+- Slack twin plugin scaffold (`src/veritwin/twins/slack/`) with 8 SQLite
+  tables, default seeds, `api.test`/`auth.test`, and `slack_list_channels`.
 - Slack webhooks: `chat.postMessage` and `reactions.add` map to signed Events API
   `event_callback` payloads (`message.channels` and `reaction_added`).
+- Core & conformance: `veritwin.core.fidelity_compare` shared comparator and
+  optional absent-path, declared-stub, bad-auth, and pagination checks in
+  `src/veritwin/twins/_conformance/suite.py`.
 
 ### Changed
 
@@ -29,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   review bodies, which matches GitHub.
 - The head and base `sha` of a GitHub pull request now change when files on that
   branch change, so they can be used as `expectedHeadOid`.
+
+### Fixed
+
+- Stripe twin: aligned limit clamping, cursor precedence, error envelopes,
+  trailing-slash JSON errors, and stale-DB schema initialization on reopen.
+- GitHub twin: live `open_issues_count` and repo metadata fields, GraphQL
+  variable/savepoint/label-scoping fixes, and post-merge webhook/workflow fixes.
 
 ## [0.1.0] - 2026-12-30
 
