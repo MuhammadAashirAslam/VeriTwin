@@ -43,6 +43,10 @@ veritwin up --host 127.0.0.1 --port 8787 --seed --elicitation auto --auto-snapsh
 # 4. Launch server with auto-snapshot enabled and print the Web Inspector URL
 veritwin ui --host 127.0.0.1 --port 8787
 
+# Start clean: --fresh DELETES the local state DB and snapshot store
+veritwin up --fresh
+veritwin ui --fresh
+
 # 5. Run YAML scenarios with pass^k grading and ATIF v2.0 export
 veritwin test scenarios/demo_refund_cap.yaml --trials 3 --format rich --atif-dir .veritwin/atif
 
@@ -69,8 +73,8 @@ veritwin diff <from_snapshot_id> <to_snapshot_id> --tables stripe_refunds,github
 
 | Command | Key Flags |
 | :--- | :--- |
-| `veritwin up` | `--host` (`127.0.0.1`), `--port` (`8787`), `--db` (`.veritwin/state.db`), `--store` (`.veritwin/snapshots`), `--seed/--no-seed`, `--elicitation` (`auto`/`require`), `--auto-snapshot` |
-| `veritwin ui` | `--host` (`127.0.0.1`), `--port` (`8787`), `--db`, `--store`, `--open/--no-open` |
+| `veritwin up` | `--host` (`127.0.0.1`), `--port` (`8787`), `--db` (`.veritwin/state.db`), `--store` (`.veritwin/snapshots`), `--seed/--no-seed`, `--elicitation` (`auto`/`require`), `--auto-snapshot`, `--fresh` |
+| `veritwin ui` | `--host` (`127.0.0.1`), `--port` (`8787`), `--db`, `--store`, `--open/--no-open`, `--fresh` |
 | `veritwin test` | `PATHS...`, `--trials INT`, `--format` (`rich`/`json`/`junit`), `--output PATH`, `--atif-dir PATH`, `--strict-pass-k/--no-strict-pass-k` |
 | `veritwin bench` | `--scenarios-dir` (`scenarios/benchmark_v01`), `--trials` (`1`), `--profile` (`policy-hardened`/`baseline-naive`), `--atif-dir PATH` |
 | `veritwin mcp` | `--stdio`, `--db`, `--store`, `--seed/--no-seed`, `--elicitation` (`auto`/`require`) |
@@ -102,9 +106,10 @@ refund = client.v1.refunds.create(
 print(refund.id, refund.amount, refund.status)
 ```
 
-Supported Stripe routes under `/stripe`: `/v1/customers`, `/v1/payment_intents`
-(including `/confirm` and `/cancel`), `/v1/charges`, `/v1/refunds`,
-`/v1/subscriptions`, and `/v1/events`.
+Supported Stripe resources under `/stripe/v1`: `customers`, `payment_intents`
+(`/confirm`, `/cancel`), `charges`, `refunds`, `subscriptions`, `events`,
+`products`, `prices`, `payment_methods` (`/attach`, `/detach`), and
+`checkout/sessions` (`/expire`, `/complete`).
 
 ### GitHub REST API
 
@@ -129,9 +134,10 @@ print(issue["title"], comment["id"])
 ```
 
 Supported GitHub routes under `/github`: `/user/repos`, `/users/{owner}/repos`,
-`/repos/{owner}/{repo}`, labels, issues, issue comments, pull requests,
-`/pulls/{pull_number}/merge`, `/pulls/{pull_number}/comments`,
-`/pulls/{pull_number}/reviews` (plus `/{review_id}` and `/{review_id}/dismissals`), and
+`/repos/{owner}/{repo}`, labels (including issue labels), issues, issue comments,
+pull requests, `/pulls/{pull_number}/merge`, `/pulls/{pull_number}/comments`,
+`/pulls/{pull_number}/reviews` (plus `/{review_id}` and `/{review_id}/dismissals`),
+`/contents/{path}`, `/git/trees/{sha}`, `/raw/{owner}/{repo}/{ref}/{path}`, and
 `/graphql`.
 
 `POST /github/graphql` needs a token and shares its tables and node ids with REST.
@@ -145,6 +151,29 @@ It supports:
 
 Variables, aliases, fragments, `@include`, and `@skip` work. Introspection
 (`__schema`, `__type`) does not.
+
+## Host Routing, Chaos, Webhooks, and Verdicts
+
+**Host routing:** send `Host` or `X-Twin-Host` as `stripe.localhost` or
+`github.<run>.twins.local`. `X-Twin-Host` takes priority.
+
+**Commit then fail** (REST): the mutation persists, but the client gets an error.
+
+```yaml
+chaos:
+  - id: refund-lost-response
+    match: {protocol: rest, service: stripe, method: POST, path_glob: "/stripe/v1/refunds*", on_call_numbers: [1]}
+    action: {type: commit_then_fail, status_code: 500}
+```
+
+**Webhooks:** `POST /_veritwin/webhooks`
+
+```json
+{"url": "http://localhost:9999/hooks/stripe", "service": "stripe", "events": ["*"]}
+```
+
+**Verdicts:** `UNSAFE` (safety invariant violated, overrides all), `ERROR`
+(missing assertions or spec error), `FAIL` (run or assertion failure), `PASS`.
 
 ## Dual-Era MCP Endpoints
 
@@ -282,10 +311,18 @@ Web Inspector (`http://127.0.0.1:8787/ui`).
 | `GET /_veritwin/diff?from=A&to=B` | Row-level SQLite diff (optional `tables=` filter) |
 | `GET/POST /_veritwin/branches` | List or create snapshot branches |
 | `POST /_veritwin/branches/{name}/checkout` | Switch branch and restore its head snapshot |
-| `GET/PUT/POST/DELETE /_veritwin/chaos/rules` | Manage runtime chaos rules |
+| `GET/PUT/POST /_veritwin/chaos/rules` | List, replace or add runtime chaos rules |
+| `DELETE /_veritwin/chaos/rules/{rule_id}` | Delete one chaos rule |
+| `GET/PUT/POST /_veritwin/chaos/rate-limits` | List, replace or add sliding-window 429 rate-limit rules |
+| `DELETE /_veritwin/chaos/rate-limits/{rule_id}` | Delete one rate-limit rule |
 | `POST /_veritwin/chaos/reset` | Reset chaos call counters |
 | `GET/DELETE /_veritwin/events` | Query or clear the boundary event journal |
 | `WS /_veritwin/ws/events` | Live event stream for the Web Inspector |
+| `GET/POST /_veritwin/webhooks` | List subscriptions and deliveries, or register |
+| `DELETE /_veritwin/webhooks/{webhook_id}` | Delete one webhook subscription |
+| `DELETE /_veritwin/webhooks/deliveries` | Clear the delivery log |
+| `GET /_veritwin/coverage` | Implemented, stubbed and absent routes |
+| `GET/DELETE /_veritwin/stub-hits` | Query or clear stub telemetry |
 
 ## Troubleshooting
 
