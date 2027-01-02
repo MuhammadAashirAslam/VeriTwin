@@ -1747,7 +1747,6 @@ class GitHubTwin(BaseTwin):
             )
 
     def build_router(self, get_conn: Callable[[], sqlite3.Connection]) -> APIRouter:
-
         router = APIRouter(tags=["github"])
 
         @router.post("/graphql")
