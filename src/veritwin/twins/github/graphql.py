@@ -45,6 +45,7 @@ from veritwin.twins.github.models import (
     serialize_user,
 )
 from veritwin.twins.github.repository import (
+    _add_comment_record,
     _branch_head_sha,
     _comment_rows,
     _find_issue,
@@ -69,7 +70,7 @@ type _AddComment = Callable[
 class _Context:
     conn: sqlite3.Connection
     actor: str
-    add_comment: _AddComment
+    add_comment: _AddComment = _add_comment_record
 
 
 @dataclass(frozen=True, slots=True)
@@ -1067,7 +1068,11 @@ def _choose_operation(document: Document, name: str | None) -> Operation:
 
 
 def execute(
-    conn: sqlite3.Connection, actor: str, payload: dict[str, Any], *, add_comment: _AddComment
+    conn: sqlite3.Connection,
+    actor: str,
+    payload: dict[str, Any],
+    *,
+    add_comment: _AddComment = _add_comment_record,
 ) -> dict[str, Any]:
     """Answer one decoded GraphQL request with a ``data`` / ``errors`` envelope."""
     source = payload.get("query")
@@ -1119,7 +1124,7 @@ async def handle(
     request: Request,
     get_conn: Callable[[], sqlite3.Connection],
     *,
-    add_comment: _AddComment,
+    add_comment: _AddComment = _add_comment_record,
 ) -> JSONResponse:
     """Serve ``POST /graphql``. Unlike REST, GitHub wants a token for every query."""
     status = 200
