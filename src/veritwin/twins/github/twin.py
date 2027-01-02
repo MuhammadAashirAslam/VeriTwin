@@ -48,6 +48,47 @@ _VALID_STATE_REASONS: frozenset[str] = frozenset(
 )
 
 
+def _ensure_github_pr_reviews_dismissed_check(conn: sqlite3.Connection) -> None:
+    """Rebuild legacy github_pr_reviews tables whose CHECK constraint omits DISMISSED."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'github_pr_reviews'"
+    ).fetchone()
+    if row is None or row[0] is None or "'DISMISSED'" in str(row[0]):
+        return
+
+    fk_row = conn.execute("PRAGMA foreign_keys").fetchone()
+    fk_enabled = bool(fk_row[0]) if fk_row is not None else True
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN")
+        conn.execute(
+            "CREATE TABLE github_pr_reviews_migrated ("
+            "id INTEGER PRIMARY KEY, "
+            "pr_id INTEGER NOT NULL REFERENCES github_pull_requests (id) ON DELETE CASCADE, "
+            "author TEXT NOT NULL, "
+            "state TEXT NOT NULL CHECK "
+            "(state IN ('APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED')), "
+            "body TEXT NOT NULL DEFAULT '', "
+            "submitted_at TEXT NOT NULL"
+            ")"
+        )
+        conn.execute(
+            "INSERT INTO github_pr_reviews_migrated (id, pr_id, author, state, body, submitted_at) "
+            "SELECT id, pr_id, author, state, body, submitted_at FROM github_pr_reviews"
+        )
+        conn.execute("DROP TABLE github_pr_reviews")
+        conn.execute("ALTER TABLE github_pr_reviews_migrated RENAME TO github_pr_reviews")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_github_pr_reviews_pr ON github_pr_reviews (pr_id)"
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON" if fk_enabled else "PRAGMA foreign_keys = OFF")
+
+
 def _ensure_github_issue_columns(conn: sqlite3.Connection) -> None:
     """Idempotently add newer github_issues columns for pre-existing SQLite databases."""
     existing_cols = {
@@ -1898,6 +1939,7 @@ class GitHubTwin(BaseTwin):
             raise ValueError(f"Twin {self.meta.name!r} returned empty schema_sql().")
         conn.executescript(ddl)
         _ensure_github_issue_columns(conn)
+        _ensure_github_pr_reviews_dismissed_check(conn)
         if fixture is not None:
             self.seed(conn, fixture)
             conn.commit()
