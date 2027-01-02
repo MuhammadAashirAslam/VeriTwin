@@ -76,6 +76,8 @@ def test_contributing_security_and_changelog_exist_with_key_sections() -> None:
         "Claiming an Issue",
         "/assign",
         "/unassign",
+        "2 open assigned issues",
+        "2 open pull",
     ):
         assert snippet in contributing, f"Missing {snippet!r} in CONTRIBUTING.md"
 
@@ -129,6 +131,19 @@ def test_pr_triage_workflow_is_fork_safe_yaml() -> None:
         assert expected_label in raw, f"Missing auto-label {expected_label!r} in pr-triage.yml"
 
     assert "github.rest.pulls.listFiles" in raw
+    assert data.get("concurrency") == {
+        "group": "pr-triage-${{ github.event.pull_request.user.login }}",
+        "cancel-in-progress": False,
+    }
+    for snippet in (
+        "MAX_OPEN_PRS = 2",
+        "github.rest.pulls.list",
+        "github.rest.pulls.update",
+        'state: "closed"',
+        "<!-- veritwin-pr-limit -->",
+        'p !== "CHANGELOG.md"',
+    ):
+        assert snippet in raw, f"Missing {snippet!r} in pr-triage.yml"
 
 
 def test_assign_and_welcome_workflows_are_fork_safe_yaml() -> None:
@@ -140,8 +155,15 @@ def test_assign_and_welcome_workflows_are_fork_safe_yaml() -> None:
     assign_triggers = _workflow_triggers(assign_data)
     assert assign_triggers.get("issue_comment", {}).get("types") == ["created"]
     assert assign_data.get("permissions") == {"issues": "write", "contents": "read"}
+    assert assign_data.get("concurrency") == {
+        "group": "assign-bot",
+        "cancel-in-progress": False,
+    }
     for snippet in (
         "github.event.issue.pull_request == null",
+        "MAX_OPEN_ISSUES = 2",
+        "github.rest.issues.listForRepo",
+        "!item.pull_request",
         "addAssignees",
         "removeAssignees",
         "CONTRIBUTING.md",
@@ -149,6 +171,7 @@ def test_assign_and_welcome_workflows_are_fork_safe_yaml() -> None:
         "/unassign",
         'startsWith(">")',
         "commands.size !== 1",
+        'l.name === "parent"',
     ):
         assert snippet in assign_raw, f"Missing {snippet!r} in assign.yml"
 

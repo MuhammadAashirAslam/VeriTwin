@@ -19,9 +19,9 @@ from veritwin.twins.github.models import (
     DEFAULT_ACTOR,
     GITHUB_DOCS_URL,
     GitHubAPIError,
+    branch_head_sha,
     build_link_header,
     compute_blob_sha,
-    format_pr_comment_body,
     github_headers,
     issue_assignee_logins,
     normalize_repo_path,
@@ -29,6 +29,7 @@ from veritwin.twins.github.models import (
     serialize_comment,
     serialize_issue,
     serialize_label,
+    serialize_milestone,
     serialize_pr_as_issue,
     serialize_pr_comment,
     serialize_pull_request,
@@ -42,9 +43,51 @@ _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 _ISSUE_UPDATE_DEPRECATION_LINK = (
     '<https://docs.github.com/rest/issues/issues#update-an-issue>; rel="deprecation"'
 )
+_MAX_DIFF_POSITION = 2**31 - 1
 _VALID_STATE_REASONS: frozenset[str] = frozenset(
     {"completed", "not_planned", "reopened", "duplicate"}
 )
+
+
+def _ensure_github_pr_reviews_dismissed_check(conn: sqlite3.Connection) -> None:
+    """Rebuild legacy github_pr_reviews tables whose CHECK constraint omits DISMISSED."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'github_pr_reviews'"
+    ).fetchone()
+    if row is None or row[0] is None or "'DISMISSED'" in str(row[0]):
+        return
+
+    fk_row = conn.execute("PRAGMA foreign_keys").fetchone()
+    fk_enabled = bool(fk_row[0]) if fk_row is not None else True
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN")
+        conn.execute(
+            "CREATE TABLE github_pr_reviews_migrated ("
+            "id INTEGER PRIMARY KEY, "
+            "pr_id INTEGER NOT NULL REFERENCES github_pull_requests (id) ON DELETE CASCADE, "
+            "author TEXT NOT NULL, "
+            "state TEXT NOT NULL CHECK "
+            "(state IN ('APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED')), "
+            "body TEXT NOT NULL DEFAULT '', "
+            "submitted_at TEXT NOT NULL"
+            ")"
+        )
+        conn.execute(
+            "INSERT INTO github_pr_reviews_migrated (id, pr_id, author, state, body, submitted_at) "
+            "SELECT id, pr_id, author, state, body, submitted_at FROM github_pr_reviews"
+        )
+        conn.execute("DROP TABLE github_pr_reviews")
+        conn.execute("ALTER TABLE github_pr_reviews_migrated RENAME TO github_pr_reviews")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_github_pr_reviews_pr ON github_pr_reviews (pr_id)"
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON" if fk_enabled else "PRAGMA foreign_keys = OFF")
 
 
 def _ensure_github_issue_columns(conn: sqlite3.Connection) -> None:
@@ -68,6 +111,9 @@ def _ensure_github_issue_columns(conn: sqlite3.Connection) -> None:
     if "active_lock_reason" not in existing_cols:
         conn.execute("ALTER TABLE github_issues ADD COLUMN active_lock_reason TEXT")
         altered = True
+    if "milestone_number" not in existing_cols:
+        conn.execute("ALTER TABLE github_issues ADD COLUMN milestone_number INTEGER")
+        altered = True
     if altered:
         conn.commit()
 
@@ -78,10 +124,12 @@ GITHUB_TABLES: tuple[str, ...] = (
     "github_issues",
     "github_issue_labels",
     "github_issue_comments",
+    "github_milestones",
     "github_pull_requests",
     "github_pr_labels",
     "github_pr_issue_comments",
     "github_pr_reviews",
+    "github_pr_review_comments",
     "github_repo_files",
 )
 
@@ -292,15 +340,51 @@ def _fetch_pr_labels(
 
 
 def _next_comment_id(conn: sqlite3.Connection) -> int:
-    """Allocate the next comment id from the counter shared by issues and pull requests."""
-    row = conn.execute(
-        "SELECT MAX(id) FROM ("
-        "SELECT MAX(id) AS id FROM github_issue_comments "
-        "UNION ALL "
-        "SELECT MAX(id) AS id FROM github_pr_issue_comments"
-        ")"
-    ).fetchone()
-    return int(row[0] or 0) + 1
+    """Allocate the next comment id from the counter shared by issues and pull requests.
+
+    The high-water mark is persisted in ``_vt_github_comment_seq`` so deleting the newest comment
+    cannot hand its id to the next one; ``_vt_`` tables are ignored by snapshots and diffs.
+    """
+    row = conn.execute("SELECT next_id FROM _vt_github_comment_seq WHERE id = 1").fetchone()
+    if row is None:
+        max_row = conn.execute(
+            "SELECT MAX(id) FROM ("
+            "SELECT MAX(id) AS id FROM github_issue_comments "
+            "UNION ALL "
+            "SELECT MAX(id) AS id FROM github_pr_issue_comments"
+            ")"
+        ).fetchone()
+        next_id = int(max_row[0] or 0) + 1
+        conn.execute(
+            "INSERT INTO _vt_github_comment_seq (id, next_id) VALUES (1, ?)", (next_id + 1,)
+        )
+        return next_id
+    next_id = int(row[0])
+    conn.execute("UPDATE _vt_github_comment_seq SET next_id = ? WHERE id = 1", (next_id + 1,))
+    return next_id
+
+
+def _comment_rows(conn: sqlite3.Connection, repo_id: int, number: int) -> list[sqlite3.Row]:
+    """Return the comments of an issue, or of the pull request with that number."""
+    issue_row = _find_issue(conn, repo_id, number)
+    if issue_row is not None:
+        return conn.execute(
+            "SELECT * FROM github_issue_comments WHERE issue_id = ? ORDER BY id ASC",
+            (int(issue_row["id"]),),
+        ).fetchall()
+    return conn.execute(
+        "SELECT * FROM github_pr_issue_comments WHERE pr_id = ? ORDER BY id ASC",
+        (int(_require_pr(conn, repo_id, number)["id"]),),
+    ).fetchall()
+
+
+def _branch_head_sha(conn: sqlite3.Connection, repo_row: sqlite3.Row, branch: str) -> str:
+    rows = conn.execute(
+        "SELECT path, sha FROM github_repo_files WHERE repo_id = ? AND branch = ? ORDER BY path",
+        (int(repo_row["id"]), branch),
+    ).fetchall()
+    files = [(str(row["path"]), str(row["sha"])) for row in rows]
+    return branch_head_sha(str(repo_row["full_name"]), branch, files)
 
 
 def _pr_issue_comments_count(conn: sqlite3.Connection, pr_id: int) -> int:
@@ -326,6 +410,69 @@ def _serialize_pr_as_issue_row(
     )
 
 
+def _find_milestone(
+    conn: sqlite3.Connection, repo_id: int, milestone_number: int
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM github_milestones WHERE repo_id = ? AND number = ?",
+        (repo_id, milestone_number),
+    ).fetchone()
+
+
+def _require_milestone(
+    conn: sqlite3.Connection, repo_id: int, milestone_number: int
+) -> sqlite3.Row:
+    row = _find_milestone(conn, repo_id, milestone_number)
+    if row is None:
+        raise GitHubAPIError(404, "Not Found")
+    return row
+
+
+def _serialize_milestone_row(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    milestone_row: sqlite3.Row,
+) -> dict[str, Any]:
+    repo_id = int(repo_row["id"])
+    number = int(milestone_row["number"])
+    open_issues = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM github_issues "
+            "WHERE repo_id = ? AND milestone_number = ? AND state = 'open'",
+            (repo_id, number),
+        ).fetchone()[0]
+    )
+    closed_issues = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM github_issues "
+            "WHERE repo_id = ? AND milestone_number = ? AND state = 'closed'",
+            (repo_id, number),
+        ).fetchone()[0]
+    )
+    return serialize_milestone(
+        milestone_row,
+        repo_full_name=str(repo_row["full_name"]),
+        open_issues=open_issues,
+        closed_issues=closed_issues,
+    )
+
+
+def _parse_milestone_payload(payload: dict[str, Any]) -> int | None:
+    """Validate the optional ``milestone`` field of an issue create/update payload."""
+    if "milestone" not in payload:
+        return None
+    raw = payload["milestone"]
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Issue", "field": "milestone", "code": "invalid"}],
+        )
+    return int(raw)
+
+
 def _serialize_issue_row(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -339,7 +486,24 @@ def _serialize_issue_row(
             (issue_id,),
         ).fetchone()[0]
     )
-    return serialize_issue(row, repo_full_name=repo_full_name, labels=labels, comments_count=count)
+    milestone_obj: dict[str, Any] | None = None
+    row_keys = row.keys()
+    milestone_number = row["milestone_number"] if "milestone_number" in row_keys else None
+    if milestone_number is not None:
+        repo_row = conn.execute(
+            "SELECT * FROM github_repos WHERE id = ?", (int(row["repo_id"]),)
+        ).fetchone()
+        if repo_row is not None:
+            milestone_row = _find_milestone(conn, int(row["repo_id"]), int(milestone_number))
+            if milestone_row is not None:
+                milestone_obj = _serialize_milestone_row(conn, repo_row, milestone_row)
+    return serialize_issue(
+        row,
+        repo_full_name=repo_full_name,
+        labels=labels,
+        comments_count=count,
+        milestone=milestone_obj,
+    )
 
 
 def _serialize_pr_row(
@@ -361,18 +525,23 @@ def _serialize_pr_row(
     ) + _pr_issue_comments_count(conn, pr_id)
     review_comments_count = int(
         conn.execute(
-            "SELECT COUNT(*) FROM github_pr_reviews "
-            "WHERE pr_id = ? AND state = 'COMMENTED' AND body != ''",
+            "SELECT COUNT(*) FROM github_pr_review_comments c "
+            "JOIN github_pr_reviews r ON r.id = c.review_id WHERE r.pr_id = ?",
             (pr_id,),
         ).fetchone()[0]
     )
     return serialize_pull_request(
         pr_row,
         repo_full_name=repo_full_name,
-        repo_payload=serialize_repo(repo_row),
+        repo_payload=serialize_repo(
+            repo_row,
+            open_issues_count=_count_open_issues(conn, repo_id),
+        ),
         labels=_fetch_pr_labels(conn, pr_id, repo_full_name=repo_full_name),
         comments_count=comments_count,
         review_comments_count=review_comments_count,
+        head_sha=_branch_head_sha(conn, repo_row, str(pr_row["head_branch"])),
+        base_sha=_branch_head_sha(conn, repo_row, str(pr_row["base_branch"])),
     )
 
 
@@ -573,13 +742,20 @@ def _create_issue_record(
     if "labels" in payload and payload["labels"] is not None:
         label_names = _extract_label_names(payload["labels"], resource="Issue")
     repo_id = int(repo_row["id"])
+    milestone_number = _parse_milestone_payload(payload)
+    if milestone_number is not None and _find_milestone(conn, repo_id, milestone_number) is None:
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Issue", "field": "milestone", "code": "invalid"}],
+        )
     number = _next_issue_or_pr_number(conn, repo_id)
     now = utc_now_iso()
     cursor = conn.execute(
         "INSERT INTO github_issues "
         "(repo_id, number, title, body, state, author, assignee, assignees_json, "
-        "created_at, updated_at, closed_at, closed_by, state_reason) "
-        "VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, NULL, NULL, NULL)",
+        "created_at, updated_at, closed_at, closed_by, state_reason, milestone_number) "
+        "VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)",
         (
             repo_id,
             number,
@@ -590,6 +766,7 @@ def _create_issue_record(
             json.dumps(assignees),
             now,
             now,
+            milestone_number,
         ),
     )
     issue_id = int(cursor.lastrowid or 0)
@@ -710,10 +887,26 @@ def _update_issue_record(
     if "labels" in payload:
         label_names = _extract_label_names(payload["labels"], resource="Issue")
 
+    row_keys = row.keys()
+    milestone_number: int | None = (
+        row["milestone_number"] if "milestone_number" in row_keys else None
+    )
+    if "milestone" in payload:
+        milestone_number = _parse_milestone_payload(payload)
+        if (
+            milestone_number is not None
+            and _find_milestone(conn, repo_id, milestone_number) is None
+        ):
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Issue", "field": "milestone", "code": "invalid"}],
+            )
+
     conn.execute(
         "UPDATE github_issues "
         "SET title = ?, body = ?, state = ?, assignee = ?, assignees_json = ?, updated_at = ?, "
-        "closed_at = ?, closed_by = ?, state_reason = ? "
+        "closed_at = ?, closed_by = ?, state_reason = ?, milestone_number = ? "
         "WHERE id = ?",
         (
             title,
@@ -725,6 +918,7 @@ def _update_issue_record(
             closed_at,
             closed_by,
             state_reason,
+            milestone_number,
             issue_id,
         ),
     )
@@ -780,6 +974,31 @@ def _create_issue_comment_record(
     )
 
 
+def _find_comment_row(
+    conn: sqlite3.Connection,
+    repo_id: int,
+    comment_id: int,
+) -> tuple[str, sqlite3.Row] | None:
+    """Find an issue-style comment on an issue or on a pull request."""
+    row = conn.execute(
+        "SELECT c.*, i.number AS issue_number FROM github_issue_comments c "
+        "JOIN github_issues i ON i.id = c.issue_id "
+        "WHERE c.id = ? AND i.repo_id = ?",
+        (comment_id, repo_id),
+    ).fetchone()
+    if row is not None:
+        return "issue", row
+    row = conn.execute(
+        "SELECT c.*, p.number AS issue_number FROM github_pr_issue_comments c "
+        "JOIN github_pull_requests p ON p.id = c.pr_id "
+        "WHERE c.id = ? AND p.repo_id = ?",
+        (comment_id, repo_id),
+    ).fetchone()
+    if row is not None:
+        return "pr", row
+    return None
+
+
 def _create_pr_issue_comment_record(
     conn: sqlite3.Connection,
     repo_row: sqlite3.Row,
@@ -806,6 +1025,154 @@ def _create_pr_issue_comment_record(
         repo_full_name=str(repo_row["full_name"]),
         issue_number=int(pr_row["number"]),
     )
+
+
+def _add_comment_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    number: int,
+    actor: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Comment on an issue, or on the pull request with that number."""
+    repo_id = int(repo_row["id"])
+    if _find_issue(conn, repo_id, number) is not None:
+        return _create_issue_comment_record(conn, repo_row, number, actor, payload)
+    pr_row = _find_pr(conn, repo_id, number)
+    if pr_row is None:
+        raise GitHubAPIError(404, "Not Found")
+    return _create_pr_issue_comment_record(conn, repo_row, pr_row, actor, payload)
+
+
+def _validate_milestone_state(raw: Any) -> str:
+    if not isinstance(raw, str) or raw.lower() not in {"open", "closed"}:
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Milestone", "field": "state", "code": "invalid"}],
+        )
+    return raw.lower()
+
+
+def _create_milestone_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    actor: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    raw_title = payload.get("title")
+    if not isinstance(raw_title, str) or not raw_title.strip():
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Milestone", "field": "title", "code": "missing_field"}],
+        )
+    raw_description = payload.get("description")
+    if raw_description is not None and not isinstance(raw_description, str):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Milestone", "field": "description", "code": "invalid"}],
+        )
+    raw_due_on = payload.get("due_on")
+    if raw_due_on is not None and not isinstance(raw_due_on, str):
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "Milestone", "field": "due_on", "code": "invalid"}],
+        )
+    state = "open"
+    if "state" in payload and payload["state"] is not None:
+        state = _validate_milestone_state(payload["state"])
+    repo_id = int(repo_row["id"])
+    row = conn.execute(
+        "SELECT MAX(number) FROM github_milestones WHERE repo_id = ?", (repo_id,)
+    ).fetchone()
+    number = int(row[0] or 0) + 1
+    now = utc_now_iso()
+    cursor = conn.execute(
+        "INSERT INTO github_milestones "
+        "(repo_id, number, title, description, creator, state, due_on, "
+        "created_at, updated_at, closed_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            repo_id,
+            number,
+            raw_title.strip(),
+            raw_description if raw_description is not None else "",
+            actor,
+            state,
+            raw_due_on,
+            now,
+            now,
+            now if state == "closed" else None,
+        ),
+    )
+    milestone_row = conn.execute(
+        "SELECT * FROM github_milestones WHERE id = ?", (int(cursor.lastrowid or 0),)
+    ).fetchone()
+    return _serialize_milestone_row(conn, repo_row, milestone_row)
+
+
+def _update_milestone_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    milestone_number: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    repo_id = int(repo_row["id"])
+    row = _require_milestone(conn, repo_id, milestone_number)
+    title = str(row["title"])
+    if "title" in payload:
+        raw_title = payload["title"]
+        if not isinstance(raw_title, str) or not raw_title.strip():
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Milestone", "field": "title", "code": "invalid"}],
+            )
+        title = raw_title.strip()
+    description = str(row["description"])
+    if "description" in payload:
+        raw_description = payload["description"]
+        if raw_description is None:
+            description = ""
+        elif isinstance(raw_description, str):
+            description = raw_description
+        else:
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Milestone", "field": "description", "code": "invalid"}],
+            )
+    due_on = row["due_on"]
+    if "due_on" in payload:
+        raw_due_on = payload["due_on"]
+        if raw_due_on is not None and not isinstance(raw_due_on, str):
+            raise GitHubAPIError(
+                422,
+                "Validation Failed",
+                errors=[{"resource": "Milestone", "field": "due_on", "code": "invalid"}],
+            )
+        due_on = raw_due_on
+    state = str(row["state"])
+    closed_at = row["closed_at"]
+    now = utc_now_iso()
+    if "state" in payload and payload["state"] is not None:
+        new_state = _validate_milestone_state(payload["state"])
+        if new_state != state:
+            state = new_state
+            closed_at = now if new_state == "closed" else None
+    conn.execute(
+        "UPDATE github_milestones "
+        "SET title = ?, description = ?, state = ?, due_on = ?, updated_at = ?, closed_at = ? "
+        "WHERE id = ?",
+        (title, description, state, due_on, now, closed_at, int(row["id"])),
+    )
+    updated = conn.execute(
+        "SELECT * FROM github_milestones WHERE id = ?", (int(row["id"]),)
+    ).fetchone()
+    return _serialize_milestone_row(conn, repo_row, updated)
 
 
 def _parse_int_query(raw: str, field: str) -> int:
@@ -1077,7 +1444,12 @@ def _mirror_comment_to_issue_if_exists(
     body: str,
     now: str,
 ) -> None:
-    """Mirror a non-empty PR review or comment onto a matching issue number if present."""
+    """Mirror a non-empty PR review or comment onto a matching issue number if present.
+
+    GitHub never does this: review bodies and inline comments stay out of
+    `GET /issues/{number}/comments`. It only happens here when a fixture seeds an
+    issue with the same number as the PR, which GitHub's shared numbering rules out.
+    """
     if not body.strip():
         return
     issue_row = conn.execute(
@@ -1088,11 +1460,88 @@ def _mirror_comment_to_issue_if_exists(
         return
     issue_id = int(issue_row["id"])
     conn.execute(
-        "INSERT INTO github_issue_comments (issue_id, author, body, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (issue_id, actor, body, now, now),
+        "INSERT INTO github_issue_comments (id, issue_id, author, body, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (_next_comment_id(conn), issue_id, actor, body, now, now),
     )
     conn.execute("UPDATE github_issues SET updated_at = ? WHERE id = ?", (now, issue_id))
+
+
+def _require_review(conn: sqlite3.Connection, pr_id: int, review_id: int) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT * FROM github_pr_reviews WHERE id = ? AND pr_id = ?",
+        (review_id, pr_id),
+    ).fetchone()
+    if row is None:
+        raise GitHubAPIError(404, "Not Found")
+    return row
+
+
+def _review_comment_error(field: str, code: str) -> GitHubAPIError:
+    return GitHubAPIError(
+        422,
+        "Validation Failed",
+        errors=[{"resource": "PullRequestReviewComment", "field": field, "code": code}],
+    )
+
+
+def _parse_inline_comments(raw_comments: Any) -> list[dict[str, Any]]:
+    """Validate the `comments` array of a review before anything is written."""
+    if raw_comments is None:
+        return []
+    if not isinstance(raw_comments, list):
+        raise _review_comment_error("comments", "invalid")
+
+    parsed: list[dict[str, Any]] = []
+    for entry in raw_comments:
+        if not isinstance(entry, dict):
+            raise _review_comment_error("comments", "invalid")
+        body = entry.get("body")
+        if body is None:
+            raise _review_comment_error("body", "missing_field")
+        if not isinstance(body, str) or not body.strip():
+            raise _review_comment_error("body", "invalid")
+        path = entry.get("path")
+        if path is not None and (not isinstance(path, str) or not path.strip()):
+            raise _review_comment_error("path", "invalid")
+        for field in ("line", "position"):
+            value = entry.get(field)
+            # bool is an int subclass, so `true` would otherwise be stored as line 1.
+            if value is not None and (
+                type(value) is not int or not 1 <= value <= _MAX_DIFF_POSITION
+            ):
+                raise _review_comment_error(field, "invalid")
+        parsed.append(
+            {
+                "body": body,
+                "path": path.strip() if path is not None else None,
+                "line": entry.get("line"),
+                "position": entry.get("position"),
+            }
+        )
+    return parsed
+
+
+def _insert_review_comment(
+    conn: sqlite3.Connection,
+    review_id: int,
+    comment: dict[str, Any],
+    now: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO github_pr_review_comments "
+        "(review_id, path, line, position, body, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            review_id,
+            comment["path"],
+            comment["line"],
+            comment["position"],
+            comment["body"],
+            now,
+            now,
+        ),
+    )
 
 
 def _create_pr_review_record(
@@ -1126,6 +1575,7 @@ def _create_pr_review_record(
             errors=[{"resource": "PullRequestReview", "field": "body", "code": "invalid"}],
         )
     body = raw_body if raw_body is not None else ""
+    inline_comments = _parse_inline_comments(payload.get("comments"))
 
     repo_id = int(repo_row["id"])
     pr_row = _require_pr(conn, repo_id, pull_number)
@@ -1143,12 +1593,10 @@ def _create_pr_review_record(
             errors=["Can not request changes on your own pull request"],
         )
 
-    raw_comments = payload.get("comments")
-    has_inline_comments = isinstance(raw_comments, list) and len(raw_comments) > 0
     if (
         review_state in {"CHANGES_REQUESTED", "COMMENTED"}
         and not body.strip()
-        and not has_inline_comments
+        and not inline_comments
     ):
         raise GitHubAPIError(
             422,
@@ -1162,16 +1610,59 @@ def _create_pr_review_record(
         "VALUES (?, ?, ?, ?, ?)",
         (int(pr_row["id"]), actor, review_state, body, now),
     )
+    review_id = int(cursor.lastrowid or 0)
+    for comment in inline_comments:
+        _insert_review_comment(conn, review_id, comment, now)
     _mirror_comment_to_issue_if_exists(conn, repo_id, pull_number, actor, body, now)
-    review_row = conn.execute(
-        "SELECT * FROM github_pr_reviews WHERE id = ?",
-        (cursor.lastrowid,),
-    ).fetchone()
     return serialize_review(
-        review_row,
+        _require_review(conn, int(pr_row["id"]), review_id),
         repo_full_name=str(repo_row["full_name"]),
         pr_number=pull_number,
     )
+
+
+def _dismiss_pr_review_record(
+    conn: sqlite3.Connection,
+    repo_row: sqlite3.Row,
+    pull_number: int,
+    review_id: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    pr_id = int(_require_pr(conn, int(repo_row["id"]), pull_number)["id"])
+    review_row = _require_review(conn, pr_id, review_id)
+
+    message = payload.get("message")
+    if not isinstance(message, str) or not message.strip():
+        code = "missing_field" if message is None else "invalid"
+        raise GitHubAPIError(
+            422,
+            "Validation Failed",
+            errors=[{"resource": "PullRequestReview", "field": "message", "code": code}],
+        )
+    state = str(review_row["state"])
+    if state not in {"APPROVED", "CHANGES_REQUESTED"}:
+        raise GitHubAPIError(
+            422,
+            "Unprocessable Entity",
+            errors=[f"Can not dismiss a {state.lower()} pull request review"],
+        )
+
+    # The message is not part of a review: GitHub only shows it in the PR timeline.
+    conn.execute("UPDATE github_pr_reviews SET state = 'DISMISSED' WHERE id = ?", (review_id,))
+    return serialize_review(
+        _require_review(conn, pr_id, review_id),
+        repo_full_name=str(repo_row["full_name"]),
+        pr_number=pull_number,
+    )
+
+
+def _pr_comment_rows(conn: sqlite3.Connection, pr_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT c.*, r.author FROM github_pr_review_comments c "
+        "JOIN github_pr_reviews r ON r.id = c.review_id "
+        "WHERE r.pr_id = ? ORDER BY c.id ASC",
+        (pr_id,),
+    ).fetchall()
 
 
 def _create_pr_comment_record(
@@ -1182,43 +1673,40 @@ def _create_pr_comment_record(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     raw_body = payload.get("body")
-    if raw_body is None or not str(raw_body).strip():
-        raise GitHubAPIError(
-            422,
-            "Validation Failed",
-            errors=[{"resource": "PullRequestComment", "field": "body", "code": "missing_field"}],
-        )
-    body = str(raw_body)
+    if raw_body is None:
+        raise _review_comment_error("body", "missing_field")
+    if not isinstance(raw_body, str) or not raw_body.strip():
+        raise _review_comment_error("body", "invalid")
+    body = raw_body
+
     raw_path = payload.get("path")
-    path = str(raw_path).strip() if raw_path is not None and str(raw_path).strip() else None
+    path: str | None = None
+    if raw_path is not None:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise _review_comment_error("path", "invalid")
+        path = raw_path.strip()
+
     raw_line = payload.get("line")
     line: int | None = None
     if raw_line is not None:
-        try:
-            line = int(raw_line)
-        except (TypeError, ValueError) as exc:
-            raise GitHubAPIError(
-                422,
-                "Validation Failed",
-                errors=[{"resource": "PullRequestComment", "field": "line", "code": "invalid"}],
-            ) from exc
+        if type(raw_line) is not int or not 1 <= raw_line <= _MAX_DIFF_POSITION:
+            raise _review_comment_error("line", "invalid")
+        line = raw_line
 
     repo_id = int(repo_row["id"])
     pr_row = _require_pr(conn, repo_id, pull_number)
     now = utc_now_iso()
-    stored_body = format_pr_comment_body(body, path=path, line=line)
+    # As on GitHub, a standalone comment belongs to a COMMENTED review with no body.
     cursor = conn.execute(
         "INSERT INTO github_pr_reviews (pr_id, author, state, body, submitted_at) "
-        "VALUES (?, ?, 'COMMENTED', ?, ?)",
-        (int(pr_row["id"]), actor, stored_body, now),
+        "VALUES (?, ?, 'COMMENTED', '', ?)",
+        (int(pr_row["id"]), actor, now),
     )
+    comment = {"body": body, "path": path, "line": line, "position": None}
+    _insert_review_comment(conn, int(cursor.lastrowid or 0), comment, now)
     _mirror_comment_to_issue_if_exists(conn, repo_id, pull_number, actor, body, now)
-    comment_row = conn.execute(
-        "SELECT * FROM github_pr_reviews WHERE id = ?",
-        (cursor.lastrowid,),
-    ).fetchone()
     return serialize_pr_comment(
-        comment_row,
+        _pr_comment_rows(conn, int(pr_row["id"]))[-1],
         repo_full_name=str(repo_row["full_name"]),
         pr_number=pull_number,
     )
@@ -1472,6 +1960,7 @@ class GitHubTwin(BaseTwin):
             raise ValueError(f"Twin {self.meta.name!r} returned empty schema_sql().")
         conn.executescript(ddl)
         _ensure_github_issue_columns(conn)
+        _ensure_github_pr_reviews_dismissed_check(conn)
         if fixture is not None:
             self.seed(conn, fixture)
             conn.commit()
@@ -1697,7 +2186,14 @@ class GitHubTwin(BaseTwin):
             )
 
     def build_router(self, get_conn: Callable[[], sqlite3.Connection]) -> APIRouter:
+        # graphql.py builds on the helpers above, so it can only be imported from here.
+        from veritwin.twins.github import graphql
+
         router = APIRouter(tags=["github"])
+
+        @router.post("/graphql")
+        async def graphql_endpoint(request: Request) -> JSONResponse:
+            return await graphql.handle(request, get_conn)
 
         @router.post("/user/repos")
         async def create_user_repo(request: Request) -> JSONResponse:
@@ -1931,7 +2427,7 @@ class GitHubTwin(BaseTwin):
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
-        @router.delete("/repos/{owner}/{repo}/labels/{name}")
+        @router.delete("/repos/{owner}/{repo}/labels/{name:path}")
         async def delete_label(owner: str, repo: str, name: str, request: Request) -> Response:
             try:
                 resolve_github_actor(request.headers.get("authorization"), required=True)
@@ -2097,21 +2593,10 @@ class GitHubTwin(BaseTwin):
                 comment_num = _parse_int_path(comment_id, error_status=404)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
-                row = conn.execute(
-                    "SELECT c.*, i.number AS issue_number FROM github_issue_comments c "
-                    "JOIN github_issues i ON i.id = c.issue_id "
-                    "WHERE c.id = ? AND i.repo_id = ?",
-                    (comment_num, int(repo_row["id"])),
-                ).fetchone()
-                if row is None:
-                    row = conn.execute(
-                        "SELECT c.*, p.number AS issue_number FROM github_pr_issue_comments c "
-                        "JOIN github_pull_requests p ON p.id = c.pr_id "
-                        "WHERE c.id = ? AND p.repo_id = ?",
-                        (comment_num, int(repo_row["id"])),
-                    ).fetchone()
-                if row is None:
+                found = _find_comment_row(conn, int(repo_row["id"]), comment_num)
+                if found is None:
                     raise GitHubAPIError(404, "Not Found")
+                row = found[1]
                 return _json_response(
                     serialize_comment(
                         row,
@@ -2119,6 +2604,222 @@ class GitHubTwin(BaseTwin):
                         issue_number=int(row["issue_number"]),
                     )
                 )
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.patch("/repos/{owner}/{repo}/issues/comments/{comment_id}")
+        async def update_issue_comment(
+            owner: str,
+            repo: str,
+            comment_id: str,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                comment_num = _parse_int_path(comment_id, error_status=404)
+                payload = await _parse_json_body(request)
+                body = _require_comment_body(payload)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                found = _find_comment_row(conn, int(repo_row["id"]), comment_num)
+                if found is None:
+                    raise GitHubAPIError(404, "Not Found")
+                table = (
+                    "github_issue_comments" if found[0] == "issue" else "github_pr_issue_comments"
+                )
+                now = utc_now_iso()
+                conn.execute(
+                    f"UPDATE {table} SET body = ?, updated_at = ? WHERE id = ?",
+                    (body, now, comment_num),
+                )
+                conn.commit()
+                updated = conn.execute(
+                    f"SELECT * FROM {table} WHERE id = ?", (comment_num,)
+                ).fetchone()
+                return _json_response(
+                    serialize_comment(
+                        updated,
+                        repo_full_name=str(repo_row["full_name"]),
+                        issue_number=int(found[1]["issue_number"]),
+                    )
+                )
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.delete("/repos/{owner}/{repo}/issues/comments/{comment_id}")
+        async def delete_issue_comment(
+            owner: str,
+            repo: str,
+            comment_id: str,
+            request: Request,
+        ) -> Response:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                comment_num = _parse_int_path(comment_id, error_status=404)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                found = _find_comment_row(conn, int(repo_row["id"]), comment_num)
+                if found is None:
+                    raise GitHubAPIError(404, "Not Found")
+                table = (
+                    "github_issue_comments" if found[0] == "issue" else "github_pr_issue_comments"
+                )
+                conn.execute(f"DELETE FROM {table} WHERE id = ?", (comment_num,))
+                conn.commit()
+                return Response(status_code=204, headers=github_headers())
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.get("/repos/{owner}/{repo}/milestones")
+        async def list_milestones(
+            owner: str,
+            repo: str,
+            request: Request,
+            state: str = "open",
+            sort: str = "due_on",
+            direction: str = "asc",
+            page: str = "1",
+            per_page: str = "30",
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                page_num, per_page_num = _validate_pagination(
+                    _parse_int_query(page, "page"),
+                    _parse_int_query(per_page, "per_page"),
+                )
+                state_filter = state.lower()
+                if state_filter not in {"open", "closed", "all"}:
+                    raise GitHubAPIError(422, "Validation Failed: invalid state filter.")
+                sort_key = sort.lower()
+                if sort_key not in {"due_on", "completeness"}:
+                    raise GitHubAPIError(422, "Validation Failed: invalid sort parameter.")
+                dir_key = direction.lower()
+                if dir_key not in {"asc", "desc"}:
+                    raise GitHubAPIError(422, "Validation Failed: invalid direction parameter.")
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                repo_id = int(repo_row["id"])
+                clauses = ["repo_id = ?"]
+                values: list[Any] = [repo_id]
+                if state_filter != "all":
+                    clauses.append("state = ?")
+                    values.append(state_filter)
+                rows = conn.execute(
+                    f"SELECT * FROM github_milestones WHERE {' AND '.join(clauses)} "
+                    "ORDER BY number ASC",
+                    values,
+                ).fetchall()
+                items = [_serialize_milestone_row(conn, repo_row, r) for r in rows]
+                reverse = dir_key == "desc"
+                if sort_key == "completeness":
+
+                    def _completeness_key(m: dict[str, Any]) -> tuple[float, int]:
+                        closed_count = int(m["closed_issues"])
+                        total_count = closed_count + int(m["open_issues"])
+                        ratio = closed_count / total_count if total_count > 0 else 0.0
+                        return (ratio, int(m["number"]))
+
+                    items.sort(key=_completeness_key, reverse=reverse)
+                else:
+                    dated = [m for m in items if m["due_on"] is not None]
+                    undated = [m for m in items if m["due_on"] is None]
+                    dated.sort(key=lambda m: (str(m["due_on"]), int(m["number"])), reverse=reverse)
+                    undated.sort(key=lambda m: int(m["number"]), reverse=reverse)
+                    items = [*dated, *undated]
+                total = len(items)
+                start = (page_num - 1) * per_page_num
+                page_items = items[start : start + per_page_num]
+                link = build_link_header(
+                    str(request.url).split("?", 1)[0],
+                    {"state": state_filter, "sort": sort_key, "direction": dir_key},
+                    page=page_num,
+                    per_page=per_page_num,
+                    total_count=total,
+                )
+                return _json_response(page_items, link=link)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.post("/repos/{owner}/{repo}/milestones")
+        async def create_milestone(owner: str, repo: str, request: Request) -> JSONResponse:
+            try:
+                actor = resolve_github_actor(request.headers.get("authorization"), required=True)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                milestone_obj = _create_milestone_record(conn, repo_row, actor, payload)
+                conn.commit()
+                return _json_response(milestone_obj, status_code=201)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.get("/repos/{owner}/{repo}/milestones/{milestone_number}")
+        async def get_milestone(
+            owner: str,
+            repo: str,
+            milestone_number: str,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                number = _parse_int_path(milestone_number, error_status=404)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                milestone_row = _require_milestone(conn, int(repo_row["id"]), number)
+                return _json_response(_serialize_milestone_row(conn, repo_row, milestone_row))
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.patch("/repos/{owner}/{repo}/milestones/{milestone_number}")
+        async def update_milestone(
+            owner: str,
+            repo: str,
+            milestone_number: str,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                number = _parse_int_path(milestone_number, error_status=404)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                milestone_obj = _update_milestone_record(conn, repo_row, number, payload)
+                conn.commit()
+                return _json_response(milestone_obj)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.delete("/repos/{owner}/{repo}/milestones/{milestone_number}")
+        async def delete_milestone(
+            owner: str,
+            repo: str,
+            milestone_number: str,
+            request: Request,
+        ) -> Response:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                number = _parse_int_path(milestone_number, error_status=404)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                repo_id = int(repo_row["id"])
+                _require_milestone(conn, repo_id, number)
+                conn.execute(
+                    "UPDATE github_issues SET milestone_number = NULL "
+                    "WHERE repo_id = ? AND milestone_number = ?",
+                    (repo_id, number),
+                )
+                conn.execute(
+                    "DELETE FROM github_milestones WHERE repo_id = ? AND number = ?",
+                    (repo_id, number),
+                )
+                conn.commit()
+                return Response(status_code=204, headers=github_headers())
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
@@ -2338,7 +3039,7 @@ class GitHubTwin(BaseTwin):
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
-        @router.delete("/repos/{owner}/{repo}/issues/{issue_number}/labels/{name}")
+        @router.delete("/repos/{owner}/{repo}/issues/{issue_number}/labels/{name:path}")
         async def remove_issue_label(
             owner: str,
             repo: str,
@@ -2406,21 +3107,7 @@ class GitHubTwin(BaseTwin):
                 )
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
-                repo_id = int(repo_row["id"])
-                issue_row = _find_issue(conn, repo_id, issue_num)
-                if issue_row is None:
-                    pr_row = _find_pr(conn, repo_id, issue_num)
-                    if pr_row is None:
-                        raise GitHubAPIError(404, "Not Found")
-                    rows = conn.execute(
-                        "SELECT * FROM github_pr_issue_comments WHERE pr_id = ? ORDER BY id ASC",
-                        (int(pr_row["id"]),),
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        "SELECT * FROM github_issue_comments WHERE issue_id = ? ORDER BY id ASC",
-                        (int(issue_row["id"]),),
-                    ).fetchall()
+                rows = _comment_rows(conn, int(repo_row["id"]), issue_num)
                 total = len(rows)
                 start = (page_num - 1) * per_page_num
                 page_rows = rows[start : start + per_page_num]
@@ -2455,19 +3142,7 @@ class GitHubTwin(BaseTwin):
                 payload = await _parse_json_body(request)
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=True)
-                repo_id = int(repo_row["id"])
-                if _find_issue(conn, repo_id, issue_num) is None:
-                    pr_row = _find_pr(conn, repo_id, issue_num)
-                    if pr_row is None:
-                        raise GitHubAPIError(404, "Not Found")
-                    comment_obj = _create_pr_issue_comment_record(
-                        conn, repo_row, pr_row, actor, payload
-                    )
-                    conn.commit()
-                    return _json_response(comment_obj, status_code=201)
-                comment_obj = _create_issue_comment_record(
-                    conn, repo_row, issue_num, actor, payload
-                )
+                comment_obj = _add_comment_record(conn, repo_row, issue_num, actor, payload)
                 conn.commit()
                 return _json_response(comment_obj, status_code=201)
             except GitHubAPIError as exc:
@@ -2665,6 +3340,57 @@ class GitHubTwin(BaseTwin):
             except GitHubAPIError as exc:
                 return _error_response(exc)
 
+        @router.get("/repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}")
+        async def get_pr_review(
+            owner: str,
+            repo: str,
+            pull_number: str,
+            review_id: str,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                auth_header = request.headers.get("authorization")
+                authorized = bool(auth_header and auth_header.strip())
+                if authorized:
+                    resolve_github_actor(auth_header, required=True)
+                pull_num = _parse_int_path(pull_number, error_status=404)
+                review_num = _parse_int_path(review_id, error_status=404)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=authorized)
+                pr_row = _require_pr(conn, int(repo_row["id"]), pull_num)
+                return _json_response(
+                    serialize_review(
+                        _require_review(conn, int(pr_row["id"]), review_num),
+                        repo_full_name=str(repo_row["full_name"]),
+                        pr_number=pull_num,
+                    )
+                )
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
+        @router.put("/repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}/dismissals")
+        async def dismiss_pr_review(
+            owner: str,
+            repo: str,
+            pull_number: str,
+            review_id: str,
+            request: Request,
+        ) -> JSONResponse:
+            try:
+                resolve_github_actor(request.headers.get("authorization"), required=True)
+                pull_num = _parse_int_path(pull_number, error_status=404)
+                review_num = _parse_int_path(review_id, error_status=404)
+                payload = await _parse_json_body(request)
+                conn = get_conn()
+                repo_row = _require_repo(conn, owner, repo, authorized=True)
+                review_obj = _dismiss_pr_review_record(
+                    conn, repo_row, pull_num, review_num, payload
+                )
+                conn.commit()
+                return _json_response(review_obj)
+            except GitHubAPIError as exc:
+                return _error_response(exc)
+
         @router.get("/repos/{owner}/{repo}/pulls/{pull_number}/comments")
         async def list_pr_comments(
             owner: str,
@@ -2681,12 +3407,7 @@ class GitHubTwin(BaseTwin):
                 conn = get_conn()
                 repo_row = _require_repo(conn, owner, repo, authorized=authorized)
                 pr_row = _require_pr(conn, int(repo_row["id"]), pull_num)
-                rows = conn.execute(
-                    "SELECT * FROM github_pr_reviews "
-                    "WHERE pr_id = ? AND state = 'COMMENTED' AND body != '' "
-                    "ORDER BY id ASC",
-                    (int(pr_row["id"]),),
-                ).fetchall()
+                rows = _pr_comment_rows(conn, int(pr_row["id"]))
                 repo_full_name = str(repo_row["full_name"])
                 return _json_response(
                     [

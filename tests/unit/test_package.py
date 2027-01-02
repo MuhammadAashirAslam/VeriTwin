@@ -7,4 +7,4 @@ import veritwin
 
 def test_package_exposes_version() -> None:
     assert isinstance(veritwin.__version__, str)
-    assert veritwin.__version__ == "0.1.0"
+    assert veritwin.__version__ == "0.2.0"

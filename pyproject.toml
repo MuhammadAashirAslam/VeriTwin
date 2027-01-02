@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "veritwin"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local-first, SQLite-backed stateful SaaS twins, chaos testing, and cut-point replay for AI agents."
 readme = "README.md"
 license = "Apache-2.0"
@@ -26,6 +26,7 @@ classifiers = [
 dependencies = [
     "atif[pydantic]>=2.0,<3.0",
     "fastapi>=0.115,<1.0",
+    "httpx>=0.27,<1.0",
     "orjson>=3.10,<4.0",
     "pydantic>=2.9,<3.0",
     "pyyaml>=6.0,<7.0",
@@ -37,7 +38,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "httpx>=0.27,<1.0",
     "pyright>=1.1.385",
     "pytest>=8.3,<10.0",
     "pytest-asyncio>=0.24,<2.0",
@@ -48,7 +48,6 @@ dev = [
 
 [dependency-groups]
 dev = [
-    "httpx>=0.27,<1.0",
     "pyright>=1.1.385",
     "pytest>=8.3,<10.0",
     "pytest-asyncio>=0.24,<2.0",

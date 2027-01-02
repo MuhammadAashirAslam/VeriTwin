@@ -944,12 +944,21 @@ class ChaosMiddleware:
 
         await self.app(scope, receive, capture_send)
 
+        raw_start_headers: list[tuple[bytes, bytes]] = list(start_message.get("headers", []))
+        is_stub = any(
+            key.lower() == b"x-twin-stub" and val.decode("latin-1").lower() == "true"
+            for key, val in raw_start_headers
+        )
         original_status = int(start_message.get("status", 200))
-        ctf_result = self.engine.evaluate_commit_then_fail(
-            method=method,
-            path=path,
-            status_code=original_status,
-            matched_calls=decision.matched_post_calls,
+        ctf_result = (
+            None
+            if is_stub
+            else self.engine.evaluate_commit_then_fail(
+                method=method,
+                path=path,
+                status_code=original_status,
+                matched_calls=decision.matched_post_calls,
+            )
         )
         if ctf_result is not None:
             fail_status, fail_headers, fail_bytes, ctf_event = ctf_result
@@ -957,6 +966,7 @@ class ChaosMiddleware:
             state["veritwin_chaos_events"] = chaos_records
             scope["veritwin.committed_but_failed"] = True
             scope["veritwin.committed_status"] = original_status
+            scope["veritwin.committed_body"] = b"".join(body_chunks)
 
             out_headers: list[tuple[bytes, bytes]] = [(b"content-type", b"application/json")]
             for key, val in fail_headers.items():

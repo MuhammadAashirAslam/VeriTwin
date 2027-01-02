@@ -1,15 +1,49 @@
-"""Shared conformance harness that every isolated VeriTwin plugin must pass."""
+"""Shared conformance harness that every isolated VeriTwin plugin must pass.
+
+Optional Schemathesis Smoke Check Integration (100% Offline)
+-----------------------------------------------------------
+Teams or twin authors who want property-based OpenAPI fuzzing can optionally run
+`schemathesis <https://readthedocs.io>`_ directly against a twin's
+in-memory ASGI ``FastAPI`` app with **zero network access** and without adding a
+mandatory network dependency to default ``pytest`` runs::
+
+    import sqlite3
+    import pytest
+    from fastapi import FastAPI
+    from veritwin.core.fidelity import StubTelemetryStore, attach_fidelity_fallback
+
+    schemathesis = pytest.importorskip("schemathesis")
+
+    def _build_smoke_schema(twin, fixture):
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
+        twin.initialize(conn, fixture)
+        router = twin.build_router(lambda: conn)
+        attach_fidelity_fallback(router, twin, StubTelemetryStore())
+        app = FastAPI()
+        app.include_router(router, prefix=twin.meta.mount_prefix)
+        return schemathesis.openapi.from_asgi("/openapi.json", app)
+
+    schema = _build_smoke_schema(twin, fixture)
+
+    @schema.parametrize()
+    def test_twin_openapi_smoke(case) -> None:
+        response = case.call_asgi()
+        case.validate_response(response)
+"""
 
 from __future__ import annotations
 
 import ast
 import inspect
+import re
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, FastAPI
+from fastapi.testclient import TestClient
 
 from veritwin.core.contracts import (
     INTERNAL_TABLE_PREFIX,
@@ -18,10 +52,25 @@ from veritwin.core.contracts import (
     MCPToolSpec,
     TwinMeta,
 )
+from veritwin.core.fidelity import StubTelemetryStore, attach_fidelity_fallback
+
+_PARAM_SEGMENT_RE = re.compile(r"^\{[^/]+\}$")
+_LINK_NEXT_RE = re.compile(r'<[^>]+>\s*;\s*[^,]*\brel="?next"?', re.IGNORECASE)
+_CURSOR_KEYS = ("next_cursor", "cursor", "next_page_token", "has_more")
 
 
 class ConformanceError(AssertionError):
     """Raised when a twin plugin violates one or more conformance invariants."""
+
+
+@dataclass(frozen=True, slots=True)
+class PaginationProbe:
+    """Specification for probing a paginated list route during conformance checks."""
+
+    path: str
+    method: str = "GET"
+    headers: Mapping[str, str] = field(default_factory=dict)
+    params: Mapping[str, str | int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +117,45 @@ def _infer_twin_source_dir(twin: BaseTwin) -> Path | None:
     return None
 
 
+def _materialize_probe_method(method_pattern: str) -> str:
+    upper = method_pattern.strip().upper()
+    return "GET" if upper in {"", "*"} else upper
+
+
+def _materialize_probe_path(path_pattern: str) -> str:
+    raw_segments = [seg for seg in path_pattern.strip().split("/") if seg]
+    if not raw_segments:
+        return "/"
+    concrete: list[str] = []
+    for idx, seg in enumerate(raw_segments):
+        if seg == "*" or _PARAM_SEGMENT_RE.match(seg):
+            concrete.append(f"probe_{idx}")
+        else:
+            concrete.append(seg)
+    return "/" + "/".join(concrete)
+
+
+def _join_mount_path(mount_prefix: str, route_path: str) -> str:
+    prefix = mount_prefix.rstrip("/")
+    suffix = route_path if route_path.startswith("/") else f"/{route_path}"
+    if suffix.startswith(f"{prefix}/") or suffix == prefix:
+        return suffix
+    return f"{prefix}{suffix}"
+
+
+def _build_mounted_client(
+    twin: BaseTwin,
+    meta: TwinMeta,
+    conn: sqlite3.Connection,
+) -> tuple[TestClient, StubTelemetryStore]:
+    telemetry = StubTelemetryStore()
+    router = twin.build_router(lambda: conn)
+    attach_fidelity_fallback(router, twin, telemetry)
+    app = FastAPI(title=f"VeriTwin Conformance ({meta.name})")
+    app.include_router(router, prefix=meta.mount_prefix)
+    return TestClient(app), telemetry
+
+
 def check_plugin_isolation(source_dir: Path, twin_name: str) -> None:
     """Verify via AST that a twin package never imports another sibling twin."""
     if not source_dir.is_dir():
@@ -101,6 +189,210 @@ def check_plugin_isolation(source_dir: Path, twin_name: str) -> None:
         )
 
 
+def check_absent_paths(
+    twin: BaseTwin,
+    conn: sqlite3.Connection,
+    *,
+    headers: Mapping[str, str] | None = None,
+) -> None:
+    """Verify every entry in ``twin.absent_paths()`` returns HTTP 404 via fidelity fallback."""
+    meta = twin.meta
+    entries = twin.absent_paths()
+    if not entries:
+        raise ConformanceError(
+            f"Twin {meta.name!r} declared no absent_paths() entries for check_absent_paths."
+        )
+
+    client, telemetry = _build_mounted_client(twin, meta, conn)
+    req_headers = dict(headers) if headers is not None else {}
+    for method_pat, path_pat, _reason in entries:
+        before_absent = telemetry.report(meta.name)["absent_hits"]
+        method = _materialize_probe_method(method_pat)
+        sub_path = _materialize_probe_path(path_pat)
+        url = _join_mount_path(meta.mount_prefix, sub_path)
+        response = client.request(method, url, headers=req_headers)
+        absent_header = response.headers.get("X-VeriTwin-Absent", "")
+        after_absent = telemetry.report(meta.name)["absent_hits"]
+        if (
+            response.status_code != 404
+            or absent_header.lower() != "true"
+            or after_absent <= before_absent
+        ):
+            raise ConformanceError(
+                f"Twin {meta.name!r} absent path {method_pat} {path_pat!r} (probed at "
+                f"{method} {url}) returned HTTP {response.status_code} with "
+                f"X-VeriTwin-Absent={absent_header!r}, expected 404 from fidelity fallback."
+            )
+
+
+def check_declared_stubs(
+    twin: BaseTwin,
+    conn: sqlite3.Connection,
+    *,
+    headers: Mapping[str, str] | None = None,
+) -> None:
+    """Verify every entry in ``twin.declared_stubs()`` responds loudly as a planned stub."""
+    meta = twin.meta
+    entries = twin.declared_stubs()
+    if not entries:
+        raise ConformanceError(
+            f"Twin {meta.name!r} declared no declared_stubs() entries for check_declared_stubs."
+        )
+
+    client, telemetry = _build_mounted_client(twin, meta, conn)
+    req_headers = dict(headers) if headers is not None else {}
+    for method_pat, path_pat, _reason in entries:
+        before_declared = telemetry.report(meta.name)["declared_hits"]
+        method = _materialize_probe_method(method_pat)
+        sub_path = _materialize_probe_path(path_pat)
+        url = _join_mount_path(meta.mount_prefix, sub_path)
+        response = client.request(method, url, headers=req_headers)
+        stub_header = response.headers.get("X-Twin-Stub", "")
+        after_declared = telemetry.report(meta.name)["declared_hits"]
+        try:
+            payload = response.json()
+        except Exception:
+            payload = None
+        is_planned = isinstance(payload, Mapping) and payload.get("_twin_planned") is True
+        if stub_header.lower() != "true" or not is_planned or after_declared <= before_declared:
+            raise ConformanceError(
+                f"Twin {meta.name!r} declared stub {method_pat} {path_pat!r} (probed at "
+                f"{method} {url}) did not respond as a planned stub with X-Twin-Stub: true "
+                f"and _twin_planned=True (status={response.status_code}, "
+                f"X-Twin-Stub={stub_header!r})."
+            )
+
+
+def check_bad_auth(
+    twin: BaseTwin,
+    conn: sqlite3.Connection,
+    *,
+    bad_auth_header: str = "Bearer veritwin_invalid_auth_probe",
+    probe_path: str | None = None,
+) -> None:
+    """Verify a bad Authorization header is rejected with HTTP 401 before stub fallback runs."""
+    meta = twin.meta
+    if probe_path is not None:
+        target_method = "GET"
+        target_subpath = probe_path if probe_path.startswith("/") else f"/{probe_path}"
+    elif twin.declared_stubs():
+        stub_method, stub_path, _ = twin.declared_stubs()[0]
+        target_method = _materialize_probe_method(stub_method)
+        target_subpath = _materialize_probe_path(stub_path)
+    else:
+        target_method = "GET"
+        target_subpath = "/__veritwin_auth_probe__"
+
+    auth_result = twin.authenticate_request(
+        target_method,
+        target_subpath,
+        {"authorization": bad_auth_header},
+    )
+    if auth_result is None or auth_result[0] != 401:
+        got_status = None if auth_result is None else auth_result[0]
+        raise ConformanceError(
+            f"Twin {meta.name!r} authenticate_request() did not reject bad Authorization "
+            f"header with 401 (got {got_status!r})."
+        )
+
+    client, telemetry = _build_mounted_client(twin, meta, conn)
+    url = _join_mount_path(meta.mount_prefix, target_subpath)
+    response = client.request(
+        target_method,
+        url,
+        headers={"Authorization": bad_auth_header},
+    )
+    if response.status_code != 401:
+        raise ConformanceError(
+            f"Twin {meta.name!r} mounted route {target_method} {url} returned HTTP "
+            f"{response.status_code} for bad Authorization header, expected 401."
+        )
+    if (
+        response.headers.get("X-Twin-Stub", "").lower() == "true"
+        or telemetry.report()["total_hits"]
+    ):
+        raise ConformanceError(
+            f"Twin {meta.name!r} executed stub fallback before rejecting bad Authorization "
+            f"header on {target_method} {url}."
+        )
+
+
+def _response_has_pagination_contract(
+    link_header: str | None,
+    payload: Any,
+) -> bool:
+    if link_header and _LINK_NEXT_RE.search(link_header):
+        return True
+    if isinstance(payload, Mapping):
+        for key in _CURSOR_KEYS:
+            if key in payload:
+                val = payload[key]
+                if key == "has_more":
+                    if isinstance(val, bool):
+                        return True
+                elif val is not None:
+                    return True
+        meta_obj = payload.get("response_metadata") or payload.get("meta")
+        if isinstance(meta_obj, Mapping):
+            for key in _CURSOR_KEYS:
+                if meta_obj.get(key) is not None:
+                    return True
+    return False
+
+
+def check_pagination(
+    twin: BaseTwin,
+    conn: sqlite3.Connection,
+    probes: Sequence[PaginationProbe | Mapping[str, Any] | str],
+) -> None:
+    """Verify list routes advertise pagination via ``Link`` (``rel="next"``) or service cursor."""
+    meta = twin.meta
+    if not probes:
+        raise ConformanceError(
+            f"Twin {meta.name!r} check_pagination requires at least one pagination probe spec."
+        )
+
+    client, _ = _build_mounted_client(twin, meta, conn)
+    for raw_probe in probes:
+        if isinstance(raw_probe, PaginationProbe):
+            probe = raw_probe
+        elif isinstance(raw_probe, str):
+            probe = PaginationProbe(path=raw_probe)
+        else:
+            probe = PaginationProbe(
+                path=str(raw_probe["path"]),
+                method=str(raw_probe.get("method", "GET")),
+                headers=dict(raw_probe.get("headers", {})),
+                params=dict(raw_probe.get("params", {})),
+            )
+
+        method = _materialize_probe_method(probe.method)
+        url = _join_mount_path(meta.mount_prefix, probe.path)
+        response = client.request(
+            method,
+            url,
+            headers=dict(probe.headers),
+            params=dict(probe.params),
+        )
+        if response.status_code >= 400:
+            raise ConformanceError(
+                f"Twin {meta.name!r} pagination probe {method} {url} failed with HTTP "
+                f"{response.status_code}."
+            )
+
+        try:
+            payload = response.json()
+        except Exception:
+            payload = None
+
+        link_header = response.headers.get("Link")
+        if not _response_has_pagination_contract(link_header, payload):
+            raise ConformanceError(
+                f"Twin {meta.name!r} pagination probe {method} {url} exposed neither a "
+                f'Link header with rel="next" nor a pagination cursor/has_more field.'
+            )
+
+
 def _check_metadata(twin: BaseTwin) -> TwinMeta:
     meta = twin.meta
     if not isinstance(meta, TwinMeta):
@@ -125,7 +417,7 @@ def _check_schema_and_seed(
     if not isinstance(ddl, str) or not ddl.strip():
         raise ConformanceError(f"Twin {meta.name!r} returned empty schema_sql().")
 
-    conn = sqlite3.connect(":memory:")
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
 
@@ -228,8 +520,15 @@ def run_twin_conformance(
     *,
     fixture: dict[str, Any] | None = None,
     source_dir: Path | None = None,
+    verify_absent_paths: bool = False,
+    verify_declared_stubs: bool = False,
+    verify_bad_auth: bool = False,
+    auth_headers: Mapping[str, str] | None = None,
+    bad_auth_header: str = "Bearer veritwin_invalid_auth_probe",
+    bad_auth_probe_path: str | None = None,
+    pagination_probes: Sequence[PaginationProbe | Mapping[str, Any] | str] | None = None,
 ) -> ConformanceReport:
-    """Execute the full VeriTwin conformance suite against a twin plugin."""
+    """Execute the VeriTwin conformance suite (plus optional HTTP contract checks)."""
     checks_passed: list[str] = []
 
     meta = _check_metadata(twin)
@@ -245,6 +544,27 @@ def run_twin_conformance(
 
         tool_count = _check_mcp_tools(twin, meta)
         checks_passed.append("mcp_tools")
+
+        if verify_absent_paths:
+            check_absent_paths(twin, conn, headers=auth_headers)
+            checks_passed.append("absent_paths")
+
+        if verify_declared_stubs:
+            check_declared_stubs(twin, conn, headers=auth_headers)
+            checks_passed.append("declared_stubs")
+
+        if verify_bad_auth:
+            check_bad_auth(
+                twin,
+                conn,
+                bad_auth_header=bad_auth_header,
+                probe_path=bad_auth_probe_path,
+            )
+            checks_passed.append("bad_auth")
+
+        if pagination_probes is not None:
+            check_pagination(twin, conn, pagination_probes)
+            checks_passed.append("pagination")
     finally:
         conn.close()
 
@@ -267,15 +587,38 @@ def assert_twin_conforms(
     *,
     fixture: dict[str, Any] | None = None,
     source_dir: Path | None = None,
+    verify_absent_paths: bool = False,
+    verify_declared_stubs: bool = False,
+    verify_bad_auth: bool = False,
+    auth_headers: Mapping[str, str] | None = None,
+    bad_auth_header: str = "Bearer veritwin_invalid_auth_probe",
+    bad_auth_probe_path: str | None = None,
+    pagination_probes: Sequence[PaginationProbe | Mapping[str, Any] | str] | None = None,
 ) -> ConformanceReport:
     """Pytest-friendly wrapper running full twin conformance assertions."""
-    return run_twin_conformance(twin, fixture=fixture, source_dir=source_dir)
+    return run_twin_conformance(
+        twin,
+        fixture=fixture,
+        source_dir=source_dir,
+        verify_absent_paths=verify_absent_paths,
+        verify_declared_stubs=verify_declared_stubs,
+        verify_bad_auth=verify_bad_auth,
+        auth_headers=auth_headers,
+        bad_auth_header=bad_auth_header,
+        bad_auth_probe_path=bad_auth_probe_path,
+        pagination_probes=pagination_probes,
+    )
 
 
 __all__ = [
     "ConformanceError",
     "ConformanceReport",
+    "PaginationProbe",
     "assert_twin_conforms",
+    "check_absent_paths",
+    "check_bad_auth",
+    "check_declared_stubs",
+    "check_pagination",
     "check_plugin_isolation",
     "run_twin_conformance",
 ]

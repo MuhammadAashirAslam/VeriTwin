@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: assign-issue-${{ github.event.issue.number }}
+  group: assign-bot
   cancel-in-progress: false
 
 jobs:
@@ -26,9 +26,19 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
+            const MAX_OPEN_ISSUES = 2;
+            const EXEMPT_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
             const { owner, repo } = context.repo;
             const issue_number = context.payload.issue.number;
             const commenter = context.payload.comment.user.login;
+            const commenterLower = commenter.toLowerCase();
+            const commenterAssociation = (
+              context.payload.comment.author_association || ""
+            ).toUpperCase();
+            const isExempt =
+              EXEMPT_ASSOCIATIONS.has(commenterAssociation) ||
+              commenterLower === owner.toLowerCase();
             const comment_id = context.payload.comment.id;
             const lines = (context.payload.comment.body || "").split(/\r?\n/);
             const commands = new Set();
@@ -82,6 +92,9 @@ jobs:
               issue_number,
             });
             const assignees = (issue.assignees || []).map((a) => a.login);
+            const isAssignedToCommenter = assignees.some(
+              (login) => login.toLowerCase() === commenterLower
+            );
 
             const react = async (content) => {
               await github.rest.reactions.createForIssueComment({
@@ -106,7 +119,14 @@ jobs:
                 await reply(`@${commenter} this issue is closed, so it cannot be assigned.`);
                 return;
               }
-              if (assignees.includes(commenter)) {
+              const isParent = (issue.labels || []).some((l) => l.name === "parent");
+              if (isParent) {
+                await reply(
+                  `@${commenter} this is a parent tracking issue and cannot be assigned. Please pick one of its open sub-issues instead.`
+                );
+                return;
+              }
+              if (isAssignedToCommenter) {
                 await react("+1");
                 await reply(`@${commenter} this issue is already assigned to you.`);
                 return;
@@ -117,6 +137,29 @@ jobs:
                   `@${commenter} this issue is already assigned to ${owners}. Please pick another open issue.`
                 );
                 return;
+              }
+
+              if (!isExempt) {
+                const openAssigned = await github.paginate(github.rest.issues.listForRepo, {
+                  owner,
+                  repo,
+                  state: "open",
+                  assignee: commenter,
+                  per_page: 100,
+                });
+                const activeIssues = openAssigned
+                  .filter((item) => !item.pull_request && item.number !== issue_number)
+                  .sort((a, b) => a.number - b.number);
+
+                if (activeIssues.length >= MAX_OPEN_ISSUES) {
+                  const refs = activeIssues.map((item) => `#${item.number}`).join(", ");
+                  await reply(
+                    `@${commenter} you already have ${activeIssues.length} open issues assigned (${refs}). ` +
+                      `Each contributor can hold at most ${MAX_OPEN_ISSUES} open issues at a time so everyone gets a chance to participate. ` +
+                      "Please finish one or comment `/unassign` on an existing issue before claiming another."
+                  );
+                  return;
+                }
               }
 
               await github.rest.issues.addAssignees({
@@ -138,15 +181,17 @@ jobs:
               return;
             }
 
-            if (!assignees.includes(commenter)) {
+            if (!isAssignedToCommenter) {
               await reply(`@${commenter} you are not currently assigned to this issue.`);
               return;
             }
+            const assignedLogin =
+              assignees.find((login) => login.toLowerCase() === commenterLower) || commenter;
             await github.rest.issues.removeAssignees({
               owner,
               repo,
               issue_number,
-              assignees: [commenter],
+              assignees: [assignedLogin],
             });
             await react("+1");
             await reply(`Unassigned @${commenter}. This issue is open for someone else to claim with \`/assign\`.`);

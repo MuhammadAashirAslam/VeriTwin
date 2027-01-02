@@ -178,7 +178,10 @@ def test_dispatcher_retries_and_event_mappings() -> None:
     ] == ["pull_request_review.submitted"]
     assert [
         e[0] for e in dispatcher.events_for_http("slack", "POST", "/slack/api/chat.postMessage")
-    ] == ["message.posted"]
+    ] == ["message.channels"]
+    assert [
+        e[0] for e in dispatcher.events_for_http("slack", "POST", "/slack/api/reactions.add")
+    ] == ["reaction_added"]
     assert [
         e[0] for e in dispatcher.events_for_http("slack", "POST", "/slack/api/conversations.create")
     ] == ["channel.created"]
@@ -251,6 +254,7 @@ def test_webhook_middleware_delivers_on_commit_then_fail() -> None:
     assert len(received) == 1
     headers, payload, raw_body = received[0]
     assert payload["type"] == "charge.refunded"
+    assert payload["data"]["object"] == {"id": "re_ctf", "amount": 500}
     assert verify_stripe_webhook(sub.secret, headers["Stripe-Signature"], raw_body) is True
 
     # Non-twin route passes straight through cleanly.
