@@ -296,7 +296,28 @@ def serialize_message_row(row: sqlite3.Row) -> dict[str, Any]:
         payload["thread_ts"] = str(row["thread_ts"])
     if row["subtype"] is not None:
         payload["subtype"] = str(row["subtype"])
+    if row["edited_ts"] is not None:
+        payload["edited"] = {"user": row["user_id"], "ts": str(row["edited_ts"])}
     return payload
+
+
+def parse_json_list(value: Any, *, error: str) -> list[Any]:
+    """Return ``blocks`` or ``attachments`` as a list.
+
+    JSON bodies carry the list itself and form-encoded bodies carry it as a JSON string.
+    """
+    if isinstance(value, str):
+        if not value.strip():
+            return []
+        try:
+            value = json.loads(value)
+        except ValueError as exc:
+            raise SlackAPIError(error) from exc
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise SlackAPIError(error)
+    return value
 
 
 __all__ = [
@@ -313,6 +334,7 @@ __all__ = [
     "encode_cursor",
     "generate_slack_ts",
     "paginate_items",
+    "parse_json_list",
     "parse_slack_params",
     "serialize_channel_row",
     "serialize_message_row",
