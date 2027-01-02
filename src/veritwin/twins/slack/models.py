@@ -146,6 +146,8 @@ def clamp_slack_limit(limit: int | str | None, *, default: int = SLACK_DEFAULT_L
     """Clamp a Slack pagination ``limit`` into the inclusive ``1..1000`` range."""
     if limit is None or limit == "":
         return max(SLACK_MIN_LIMIT, min(SLACK_MAX_LIMIT, default))
+    if isinstance(limit, bool | float):
+        raise SlackAPIError("invalid_arguments")
     try:
         parsed = int(limit)
     except (TypeError, ValueError) as exc:
@@ -173,7 +175,7 @@ def decode_cursor(cursor: str | None) -> int:
     if not decoded.startswith("offset:"):
         raise SlackAPIError("invalid_cursor")
     raw_offset = decoded[7:]
-    if not raw_offset.isdigit():
+    if not (raw_offset.isascii() and raw_offset.isdigit()):
         raise SlackAPIError("invalid_cursor")
     return int(raw_offset)
 

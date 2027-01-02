@@ -114,9 +114,21 @@ def test_pagination_round_trips_and_clamps_limit() -> None:
     assert clamp_slack_limit(None) == 100
 
 
+@pytest.mark.parametrize("bad_limit", [True, False, 2.5, "abc"])
+def test_clamp_slack_limit_rejects_bool_float_and_non_numeric(bad_limit: object) -> None:
+    with pytest.raises(SlackAPIError) as exc_info:
+        clamp_slack_limit(bad_limit)  # type: ignore[arg-type]
+    assert exc_info.value.error == "invalid_arguments"
+
+
 @pytest.mark.parametrize(
     "bad_cursor",
-    ["!!!", "bm90LW9mZnNldA", encode_cursor(0).replace("A", "!")],
+    [
+        "!!!",
+        "bm90LW9mZnNldA",
+        encode_cursor(0).replace("A", "!"),
+        "b2Zmc2V0OsKy",  # base64("offset:²") — Unicode superscript digit
+    ],
 )
 def test_decode_cursor_rejects_malformed_values(bad_cursor: str) -> None:
     with pytest.raises(SlackAPIError) as exc_info:
