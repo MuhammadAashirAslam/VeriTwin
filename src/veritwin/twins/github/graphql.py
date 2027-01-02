@@ -19,7 +19,6 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from veritwin.twins.github import twin as rest
 from veritwin.twins.github.graphql_language import (
     MAX_DEPTH,
     Directive,
@@ -45,16 +44,32 @@ from veritwin.twins.github.models import (
     serialize_repo,
     serialize_user,
 )
+from veritwin.twins.github.repository import (
+    _branch_head_sha,
+    _comment_rows,
+    _find_issue,
+    _find_pr,
+    _put_contents_record,
+    _require_repo,
+    _serialize_issue_row,
+    _serialize_pr_row,
+)
 
 # Fragments can make a short query expand to a huge one.
 _MAX_FIELDS = 5000
 _MAX_PAGE = 100
 
 
+type _AddComment = Callable[
+    [sqlite3.Connection, sqlite3.Row, int, str, dict[str, Any]], dict[str, Any]
+]
+
+
 @dataclass(frozen=True, slots=True)
 class _Context:
     conn: sqlite3.Connection
     actor: str
+    add_comment: _AddComment
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,11 +131,11 @@ def _repository(row: sqlite3.Row) -> _Object:
 
 
 def _issue(ctx: _Context, repo: sqlite3.Row, row: sqlite3.Row) -> _Object:
-    return _Object("Issue", rest._serialize_issue_row(ctx.conn, row, str(repo["full_name"])), repo)
+    return _Object("Issue", _serialize_issue_row(ctx.conn, row, str(repo["full_name"])), repo)
 
 
 def _pull_request(ctx: _Context, repo: sqlite3.Row, row: sqlite3.Row) -> _Object:
-    return _Object("PullRequest", rest._serialize_pr_row(ctx.conn, row, repo), repo)
+    return _Object("PullRequest", _serialize_pr_row(ctx.conn, row, repo), repo)
 
 
 def _commit(repo: sqlite3.Row, oid: str) -> _Object:
@@ -142,7 +157,7 @@ def _ref(ctx: _Context, repo: sqlite3.Row, branch: str) -> _Object | None:
     )
     if not known:
         return None
-    oid = rest._branch_head_sha(ctx.conn, repo, branch)
+    oid = _branch_head_sha(ctx.conn, repo, branch)
     return _Object("Ref", {"name": branch, "prefix": "refs/heads/", "oid": oid}, repo)
 
 
@@ -156,7 +171,7 @@ def _resolve_repository(ctx: _Context, _obj: _Object, args: _Args) -> _Object:
 
 def _require_repository(ctx: _Context, owner: str, name: str) -> _Object:
     try:
-        return _repository(rest._require_repo(ctx.conn, owner, name))
+        return _repository(_require_repo(ctx.conn, owner, name))
     except GitHubAPIError as exc:
         raise _not_found(
             f"Could not resolve to a Repository with the name '{owner}/{name}'."
@@ -165,10 +180,10 @@ def _require_repository(ctx: _Context, owner: str, name: str) -> _Object:
 
 def _find_subject(ctx: _Context, repo: sqlite3.Row, number: int, kinds: str) -> _Object | None:
     # A number that has both rows is a pull request, as in the REST issue payload.
-    pr_row = rest._find_pr(ctx.conn, int(repo["id"]), number)
+    pr_row = _find_pr(ctx.conn, int(repo["id"]), number)
     if pr_row is not None:
         return _pull_request(ctx, repo, pr_row) if "PullRequest" in kinds else None
-    issue_row = rest._find_issue(ctx.conn, int(repo["id"]), number)
+    issue_row = _find_issue(ctx.conn, int(repo["id"]), number)
     if issue_row is not None and "Issue" in kinds:
         return _issue(ctx, repo, issue_row)
     return None
@@ -336,7 +351,7 @@ def _resolve_assignees(_ctx: _Context, obj: _Object, args: _Args) -> _Object:
 def _resolve_comments(ctx: _Context, obj: _Object, args: _Args) -> _Object:
     repo = _repo_row(obj)
     number = int(obj.data["number"])
-    rows = rest._comment_rows(ctx.conn, int(repo["id"]), number)
+    rows = _comment_rows(ctx.conn, int(repo["id"]), number)
     name = str(repo["full_name"])
     return _connection(
         "IssueComment",
@@ -382,7 +397,7 @@ def _add_comment(ctx: _Context, _obj: _Object, args: _Args) -> _Object:
         raise GraphQLError("Body cannot be blank", error_type="UNPROCESSABLE")
     repo = _repo_row(subject)
     number = int(subject.data["number"])
-    comment = rest._add_comment_record(ctx.conn, repo, number, ctx.actor, {"body": data["body"]})
+    comment = ctx.add_comment(ctx.conn, repo, number, ctx.actor, {"body": data["body"]})
     edge = {"cursor": _cursor(int(comment["id"])), "node": _Object("IssueComment", comment)}
     return _Object(
         "AddCommentPayload",
@@ -428,9 +443,9 @@ def _create_commit_on_branch(ctx: _Context, _obj: _Object, args: _Args) -> _Obje
             raise _not_found(f"A file with the path '{path}' does not exist on '{branch}'.")
     for item in additions:
         payload = {"message": headline, "content": item["contents"], "branch": branch}
-        rest._put_contents_record(ctx.conn, repo, item["path"], payload)
+        _put_contents_record(ctx.conn, repo, item["path"], payload)
 
-    oid = rest._branch_head_sha(ctx.conn, repo, branch)
+    oid = _branch_head_sha(ctx.conn, repo, branch)
     return _Object(
         "CreateCommitOnBranchPayload",
         {
@@ -1051,7 +1066,9 @@ def _choose_operation(document: Document, name: str | None) -> Operation:
     return operations[0]
 
 
-def execute(conn: sqlite3.Connection, actor: str, payload: dict[str, Any]) -> dict[str, Any]:
+def execute(
+    conn: sqlite3.Connection, actor: str, payload: dict[str, Any], *, add_comment: _AddComment
+) -> dict[str, Any]:
     """Answer one decoded GraphQL request with a ``data`` / ``errors`` envelope."""
     source = payload.get("query")
     if not isinstance(source, str) or not source.strip():
@@ -1072,7 +1089,7 @@ def execute(conn: sqlite3.Connection, actor: str, payload: dict[str, Any]) -> di
         return {"errors": [exc.to_dict(source)]}
 
     mutation = operation.kind == "mutation"
-    runner = _Runner(_Context(conn, actor), mutation=mutation)
+    runner = _Runner(_Context(conn, actor, add_comment), mutation=mutation)
     response: dict[str, Any] = {"data": runner.run(plans)}
     if mutation:
         conn.commit()
@@ -1098,12 +1115,18 @@ def _decode_body(raw: bytes) -> dict[str, Any]:
     return payload
 
 
-async def handle(request: Request, get_conn: Callable[[], sqlite3.Connection]) -> JSONResponse:
+async def handle(
+    request: Request,
+    get_conn: Callable[[], sqlite3.Connection],
+    *,
+    add_comment: _AddComment,
+) -> JSONResponse:
     """Serve ``POST /graphql``. Unlike REST, GitHub wants a token for every query."""
     status = 200
     try:
         actor = resolve_github_actor(request.headers.get("authorization"), required=True)
-        content = execute(get_conn(), actor, _decode_body(await request.body()))
+        payload = _decode_body(await request.body())
+        content = execute(get_conn(), actor, payload, add_comment=add_comment)
     except GitHubAPIError as exc:
         status = exc.status_code
         content = exc.to_envelope()
