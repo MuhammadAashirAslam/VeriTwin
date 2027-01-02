@@ -12,6 +12,7 @@ from httpx import ASGITransport, AsyncClient
 
 from veritwin.core.snapshot import configure_sqlite_connection
 from veritwin.twins.github import GitHubTwin
+from veritwin.twins.github.models import issue_assignee_logins
 
 
 @dataclass(frozen=True, slots=True)
@@ -478,6 +479,138 @@ async def test_github_update_issue_validation_rejects_bad_types(
     assert cleared.json()["assignee"] is None
 
 
+async def test_github_issue_lock_lifecycle(github_env: GitHubClientEnv) -> None:
+    client = github_env.client
+    auth = {"Authorization": "Bearer actor:maintainer"}
+    created = await client.post(
+        "/github/repos/acme/support/issues", json={"title": "Lockable issue"}, headers=auth
+    )
+    assert created.status_code == 201
+    number = created.json()["number"]
+    path = f"/github/repos/acme/support/issues/{number}"
+    assert created.json()["locked"] is False
+    assert created.json()["active_lock_reason"] is None
+
+    for reason in ("off-topic", "too heated", "resolved", "spam"):
+        locked = await client.put(f"{path}/lock", json={"lock_reason": reason}, headers=auth)
+        assert locked.status_code == 204
+        assert not locked.content
+        fetched = (await client.get(path)).json()
+        assert fetched["locked"] is True
+        assert fetched["active_lock_reason"] == reason
+
+    for invalid in ("other", [], 1, None):
+        bad = await client.put(f"{path}/lock", json={"lock_reason": invalid}, headers=auth)
+        assert bad.status_code == 422
+        assert bad.json()["errors"][0]["field"] == "lock_reason"
+    assert (await client.get(path)).json()["active_lock_reason"] == "spam"
+
+    locked = await client.put(f"{path}/lock", headers=auth)
+    assert locked.status_code == 204
+    assert (await client.get(path)).json()["active_lock_reason"] is None
+    row = github_env.conn.execute(
+        "SELECT locked, active_lock_reason FROM github_issues WHERE number = ?", (number,)
+    ).fetchone()
+    assert tuple(row) == (1, None)
+
+    for _ in range(2):
+        unlocked = await client.delete(f"{path}/lock", headers=auth)
+        assert unlocked.status_code == 204
+        assert not unlocked.content
+    fetched = (await client.get(path)).json()
+    assert fetched["locked"] is False
+    assert fetched["active_lock_reason"] is None
+    assert (await client.put(f"{path}/lock")).status_code == 401
+    assert (await client.delete(f"{path}/lock")).status_code == 401
+    missing = "/github/repos/acme/support/issues/999999/lock"
+    assert (await client.put(missing, headers=auth)).status_code == 404
+    assert (await client.delete(missing, headers=auth)).status_code == 404
+
+
+async def test_github_issue_multi_assignees(github_env: GitHubClientEnv) -> None:
+    client = github_env.client
+    auth = {"Authorization": "Bearer actor:maintainer"}
+    issues_path = "/github/repos/acme/support/issues"
+    created = await client.post(
+        issues_path,
+        json={"title": "Multiple reviewers", "assignee": "legacy", "assignees": ["alice", "bob"]},
+        headers=auth,
+    )
+    assert created.status_code == 201
+    assert created.json()["assignee"]["login"] == "alice"
+    assert [assignee["login"] for assignee in created.json()["assignees"]] == ["alice", "bob"]
+    number = created.json()["number"]
+    path = f"{issues_path}/{number}"
+
+    for invalid in (None, "alice", [42], ["alice", None], [{"login": "bob"}]):
+        bad_create = await client.post(
+            issues_path, json={"title": "Invalid", "assignees": invalid}, headers=auth
+        )
+        assert bad_create.status_code == 422
+        bad_update = await client.patch(path, json={"assignees": invalid}, headers=auth)
+        assert bad_update.status_code == 422
+    fetched = (await client.get(path)).json()
+    assert [assignee["login"] for assignee in fetched["assignees"]] == ["alice", "bob"]
+
+    patched = await client.patch(path, json={"assignees": ["carol", "dave"]}, headers=auth)
+    assert patched.status_code == 200
+    assert patched.json()["assignee"]["login"] == "carol"
+    assert [assignee["login"] for assignee in patched.json()["assignees"]] == ["carol", "dave"]
+    renamed = await client.patch(path, json={"title": "Renamed"}, headers=auth)
+    assert [assignee["login"] for assignee in renamed.json()["assignees"]] == ["carol", "dave"]
+
+    legacy = await client.patch(path, json={"assignee": "erin"}, headers=auth)
+    assert [assignee["login"] for assignee in legacy.json()["assignees"]] == ["erin"]
+    cleared = await client.patch(path, json={"assignees": []}, headers=auth)
+    assert cleared.json()["assignee"] is None
+    assert cleared.json()["assignees"] == []
+    fetched = (await client.get(path)).json()
+    assert fetched["assignee"] is None
+    assert fetched["assignees"] == []
+
+
+async def test_github_issue_assignees_lock_and_milestone_coexist(
+    github_env: GitHubClientEnv,
+) -> None:
+    client = github_env.client
+    auth = {"Authorization": "Bearer actor:maintainer"}
+    repo = "/github/repos/acme/support"
+    milestone = await client.post(f"{repo}/milestones", json={"title": "Release"}, headers=auth)
+    assert milestone.status_code == 201
+    milestone_number = milestone.json()["number"]
+    created = await client.post(
+        f"{repo}/issues",
+        json={"title": "Coexist", "assignees": ["alice", "bob"], "milestone": milestone_number},
+        headers=auth,
+    )
+    assert created.status_code == 201
+    assert created.json()["milestone"]["number"] == milestone_number
+    assert [a["login"] for a in created.json()["assignees"]] == ["alice", "bob"]
+    path = f"{repo}/issues/{created.json()['number']}"
+
+    assert (
+        await client.put(f"{path}/lock", json={"lock_reason": "resolved"}, headers=auth)
+    ).status_code == 204
+    patched = await client.patch(path, json={"assignees": ["bob", "carol"]}, headers=auth)
+    assert patched.status_code == 200
+    assert patched.json()["milestone"]["number"] == milestone_number
+    assert patched.json()["locked"] is True
+    assert patched.json()["active_lock_reason"] == "resolved"
+    assert [a["login"] for a in patched.json()["assignees"]] == ["bob", "carol"]
+
+    cleared = await client.patch(path, json={"milestone": None}, headers=auth)
+    assert cleared.status_code == 200
+    assert cleared.json()["milestone"] is None
+    assert [a["login"] for a in cleared.json()["assignees"]] == ["bob", "carol"]
+    assert cleared.json()["locked"] is True
+    assert (await client.delete(f"{path}/lock", headers=auth)).status_code == 204
+    final = (await client.get(path)).json()
+    assert final["locked"] is False
+    assert final["active_lock_reason"] is None
+    assert final["milestone"] is None
+    assert [a["login"] for a in final["assignees"]] == ["bob", "carol"]
+
+
 async def test_github_issue_closed_by_and_state_reason_lifecycle(
     github_env: GitHubClientEnv,
 ) -> None:
@@ -566,10 +699,30 @@ def test_github_legacy_db_migrates_issue_columns() -> None:
             );
             """
         )
-        GitHubTwin().initialize(conn, None)
+        conn.execute(
+            "INSERT INTO github_repos (id, owner, name, full_name, created_at, updated_at) "
+            "VALUES (1, 'acme', 'support', 'acme/support', '2027-01-01', '2027-01-01')"
+        )
+        conn.execute(
+            "INSERT INTO github_issues (repo_id, number, title, author, assignee, "
+            "created_at, updated_at) VALUES (1, 1, 'Legacy', 'alice', 'bob', "
+            "'2027-01-01', '2027-01-01')"
+        )
+        twin = GitHubTwin()
+        twin.initialize(conn, None)
+        twin.initialize(conn, None)
         cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(github_issues)").fetchall()}
-        assert "closed_by" in cols
-        assert "state_reason" in cols
+        assert {
+            "closed_by",
+            "state_reason",
+            "locked",
+            "active_lock_reason",
+            "assignees_json",
+        } <= cols
+        row = conn.execute("SELECT * FROM github_issues WHERE number = 1").fetchone()
+        assert row["locked"] == 0
+        assert row["active_lock_reason"] is None
+        assert issue_assignee_logins(row) == ["bob"]
     finally:
         conn.close()
 

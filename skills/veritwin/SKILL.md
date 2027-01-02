@@ -147,6 +147,12 @@ pull requests, `/pulls/{pull_number}/merge`, `/pulls/{pull_number}/comments`,
 `/contents/{path}`, `/git/trees/{sha}`, `/raw/{owner}/{repo}/{ref}/{path}`, and
 `/graphql`.
 
+Issue creation and updates accept an ordered `assignees` list; the legacy
+`assignee` returns the first assignee (or null). Use authenticated
+`PUT /repos/{owner}/{repo}/issues/{issue_number}/lock` with optional
+`lock_reason` (`off-topic`, `too heated`, `resolved`, or `spam`), and
+`DELETE` on the same path to unlock. Both return HTTP 204.
+
 `POST /github/graphql` needs a token and shares its tables and node ids with REST.
 It supports:
 
