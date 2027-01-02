@@ -106,6 +106,13 @@ jobs:
                 await reply(`@${commenter} this issue is closed, so it cannot be assigned.`);
                 return;
               }
+              const isParent = (issue.labels || []).some((l) => l.name === "parent");
+              if (isParent) {
+                await reply(
+                  `@${commenter} this is a parent tracking issue and cannot be assigned. Please pick one of its open sub-issues instead.`
+                );
+                return;
+              }
               if (assignees.includes(commenter)) {
                 await react("+1");
                 await reply(`@${commenter} this issue is already assigned to you.`);
