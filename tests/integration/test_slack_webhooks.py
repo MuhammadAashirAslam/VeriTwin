@@ -305,10 +305,10 @@ async def test_stubbed_slack_routes_send_no_webhooks_even_with_commit_then_fail(
 
             slack_headers = {"Authorization": "Bearer xoxb-test-token"}
             for path, payload in (
-                ("/slack/api/chat.postMessage", {"channel": "C02BILLING", "text": "hello"}),
+                ("/slack/api/chat.update", {"channel": "C02BILLING", "ts": TS, "text": "hello"}),
                 (
-                    "/slack/api/reactions.add",
-                    {"channel": "C02BILLING", "name": "eyes", "timestamp": TS},
+                    "/slack/api/pins.add",
+                    {"channel": "C02BILLING", "timestamp": TS},
                 ),
             ):
                 resp = await http.post(path, json=payload, headers=slack_headers)
@@ -318,10 +318,13 @@ async def test_stubbed_slack_routes_send_no_webhooks_even_with_commit_then_fail(
 
             await _fail_after_commit(http, "/slack/api/*")
             for path, payload in (
-                ("/slack/api/chat.postMessage", {"channel": "C02BILLING", "text": "under chaos"}),
                 (
-                    "/slack/api/reactions.add",
-                    {"channel": "C02BILLING", "name": "eyes", "timestamp": TS},
+                    "/slack/api/chat.update",
+                    {"channel": "C02BILLING", "ts": TS, "text": "under chaos"},
+                ),
+                (
+                    "/slack/api/pins.add",
+                    {"channel": "C02BILLING", "timestamp": TS},
                 ),
             ):
                 resp = await http.post(path, json=payload, headers=slack_headers)

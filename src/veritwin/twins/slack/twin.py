@@ -14,8 +14,11 @@ from fastapi.responses import JSONResponse
 from veritwin.core.contracts import BaseTwin, MCPToolSpec, TwinMeta
 from veritwin.twins.slack.models import (
     SlackAPIError,
+    generate_slack_ts,
+    paginate_items,
     parse_slack_params,
     serialize_channel_row,
+    serialize_message_row,
     slack_error,
     slack_ok,
     validate_bearer_token,
@@ -41,6 +44,29 @@ def _dump_json_field(value: Any, default: str) -> str:
     if value is None:
         return default
     return json.dumps(value)
+
+
+def _parse_bool(value: Any, *, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off", ""}:
+            return False
+    return default
+
+
+def _optional_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
 
 
 def _fetch_default_identity(conn: sqlite3.Connection) -> dict[str, Any] | None:
@@ -71,18 +97,267 @@ def _fetch_default_identity(conn: sqlite3.Connection) -> dict[str, Any] | None:
     }
 
 
-def _list_channels(conn: sqlite3.Connection, *, exclude_archived: bool = False) -> dict[str, Any]:
-    sql = "SELECT * FROM slack_channels"
+def _resolve_default_user_id(conn: sqlite3.Connection) -> str | None:
+    row = conn.execute(
+        """
+        SELECT id FROM slack_users
+        WHERE deleted = 0
+        ORDER BY is_bot DESC, id ASC
+        LIMIT 1
+        """
+    ).fetchone()
+    return str(row["id"]) if row is not None else None
+
+
+def _channel_exists(conn: sqlite3.Connection, channel_id: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM slack_channels WHERE id = ? LIMIT 1",
+        (channel_id,),
+    ).fetchone()
+    return row is not None
+
+
+def _attach_reactions(
+    conn: sqlite3.Connection,
+    channel_id: str,
+    message: dict[str, Any],
+) -> dict[str, Any]:
+    rows = conn.execute(
+        """
+        SELECT name, user_id
+        FROM slack_reactions
+        WHERE channel_id = ? AND message_ts = ?
+        ORDER BY created_at ASC, name ASC, user_id ASC
+        """,
+        (channel_id, message["ts"]),
+    ).fetchall()
+    if not rows:
+        return message
+    grouped: dict[str, list[str]] = {}
+    for row in rows:
+        grouped.setdefault(str(row["name"]), []).append(str(row["user_id"]))
+    enriched = dict(message)
+    enriched["reactions"] = [
+        {"name": name, "users": users, "count": len(users)} for name, users in grouped.items()
+    ]
+    return enriched
+
+
+def _list_channels(
+    conn: sqlite3.Connection,
+    *,
+    exclude_archived: bool = False,
+    types: str | None = None,
+    cursor: str | None = None,
+    limit: int | str | None = None,
+) -> dict[str, Any]:
+    clauses: list[str] = []
     params: list[Any] = []
     if exclude_archived:
-        sql += " WHERE is_archived = 0"
+        clauses.append("is_archived = 0")
+
+    if types:
+        requested = {t.strip() for t in types.split(",") if t.strip()}
+        type_predicates: list[str] = []
+        if "public_channel" in requested:
+            type_predicates.append("(is_channel = 1 AND is_private = 0)")
+        if "private_channel" in requested:
+            type_predicates.append("(is_channel = 1 AND is_private = 1)")
+        if "im" in requested:
+            type_predicates.append("is_im = 1")
+        if "mpim" in requested:
+            type_predicates.append("is_mpim = 1")
+        if type_predicates:
+            clauses.append("(" + " OR ".join(type_predicates) + ")")
+
+    sql = "SELECT * FROM slack_channels"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
     sql += " ORDER BY id ASC"
     rows = conn.execute(sql, params).fetchall()
-    return {
-        "ok": True,
-        "channels": [serialize_channel_row(row) for row in rows],
-        "response_metadata": {"next_cursor": ""},
-    }
+    serialized = [serialize_channel_row(row) for row in rows]
+    page, response_metadata = paginate_items(serialized, cursor=cursor, limit=limit)
+    return slack_ok(channels=page, response_metadata=response_metadata)
+
+
+def _post_message(
+    conn: sqlite3.Connection,
+    *,
+    channel: str | None,
+    text: str | None,
+    thread_ts: str | None = None,
+    user_id: str | None = None,
+    blocks: Any = None,
+    attachments: Any = None,
+) -> dict[str, Any]:
+    if not channel or not _channel_exists(conn, channel):
+        return slack_error("channel_not_found")
+
+    text_str = "" if text is None else str(text)
+    if not text_str and blocks is None and attachments is None:
+        return slack_error("no_text")
+
+    if thread_ts is not None:
+        parent = conn.execute(
+            "SELECT 1 FROM slack_messages WHERE channel_id = ? AND ts = ? LIMIT 1",
+            (channel, thread_ts),
+        ).fetchone()
+        if parent is None:
+            return slack_error("thread_not_found")
+
+    ts = generate_slack_ts()
+    created_at = int(float(ts))
+    resolved_user = user_id or _resolve_default_user_id(conn)
+
+    conn.execute(
+        """
+        INSERT INTO slack_messages
+            (channel_id, ts, user_id, text, thread_ts, subtype,
+             blocks_json, attachments_json, metadata_json, edited_ts, created_at)
+        VALUES (?, ?, ?, ?, ?, NULL, ?, ?, '{}', NULL, ?)
+        """,
+        (
+            channel,
+            ts,
+            resolved_user,
+            text_str,
+            thread_ts,
+            _dump_json_field(blocks, "[]"),
+            _dump_json_field(attachments, "[]"),
+            created_at,
+        ),
+    )
+    conn.commit()
+
+    row = conn.execute(
+        "SELECT * FROM slack_messages WHERE channel_id = ? AND ts = ?",
+        (channel, ts),
+    ).fetchone()
+    message = serialize_message_row(row)
+    return slack_ok(channel=channel, ts=ts, message=message)
+
+
+def _get_history(
+    conn: sqlite3.Connection,
+    *,
+    channel: str | None,
+    cursor: str | None = None,
+    limit: int | str | None = None,
+    oldest: str | None = None,
+    latest: str | None = None,
+) -> dict[str, Any]:
+    if not channel or not _channel_exists(conn, channel):
+        return slack_error("channel_not_found")
+
+    clauses = ["channel_id = ?", "(thread_ts IS NULL OR thread_ts = ts)"]
+    params: list[Any] = [channel]
+    if oldest is not None:
+        clauses.append("CAST(ts AS REAL) >= CAST(? AS REAL)")
+        params.append(oldest)
+    if latest is not None:
+        clauses.append("CAST(ts AS REAL) <= CAST(? AS REAL)")
+        params.append(latest)
+
+    sql = (
+        "SELECT * FROM slack_messages WHERE "
+        + " AND ".join(clauses)
+        + " ORDER BY CAST(ts AS REAL) DESC, ts DESC"
+    )
+    rows = conn.execute(sql, params).fetchall()
+    messages = [_attach_reactions(conn, channel, serialize_message_row(row)) for row in rows]
+    page, response_metadata = paginate_items(messages, cursor=cursor, limit=limit)
+    return slack_ok(
+        messages=page,
+        has_more=bool(response_metadata["next_cursor"]),
+        response_metadata=response_metadata,
+    )
+
+
+def _get_replies(
+    conn: sqlite3.Connection,
+    *,
+    channel: str | None,
+    ts: str | None,
+    cursor: str | None = None,
+    limit: int | str | None = None,
+) -> dict[str, Any]:
+    if not channel or not _channel_exists(conn, channel):
+        return slack_error("channel_not_found")
+    if not ts:
+        return slack_error("thread_not_found")
+
+    parent = conn.execute(
+        "SELECT 1 FROM slack_messages WHERE channel_id = ? AND ts = ? LIMIT 1",
+        (channel, ts),
+    ).fetchone()
+    if parent is None:
+        return slack_error("thread_not_found")
+
+    rows = conn.execute(
+        """
+        SELECT * FROM slack_messages
+        WHERE channel_id = ? AND (ts = ? OR thread_ts = ?)
+        ORDER BY CAST(ts AS REAL) ASC, ts ASC
+        """,
+        (channel, ts, ts),
+    ).fetchall()
+    messages = [_attach_reactions(conn, channel, serialize_message_row(row)) for row in rows]
+    page, response_metadata = paginate_items(messages, cursor=cursor, limit=limit)
+    return slack_ok(
+        messages=page,
+        has_more=bool(response_metadata["next_cursor"]),
+        response_metadata=response_metadata,
+    )
+
+
+def _add_reaction(
+    conn: sqlite3.Connection,
+    *,
+    channel: str | None,
+    timestamp: str | None,
+    name: str | None,
+    user_id: str | None = None,
+) -> dict[str, Any]:
+    if not channel or not _channel_exists(conn, channel):
+        return slack_error("channel_not_found")
+    if not timestamp:
+        return slack_error("message_not_found")
+    if not name or not name.strip():
+        return slack_error("invalid_name")
+
+    msg = conn.execute(
+        "SELECT 1 FROM slack_messages WHERE channel_id = ? AND ts = ? LIMIT 1",
+        (channel, timestamp),
+    ).fetchone()
+    if msg is None:
+        return slack_error("message_not_found")
+
+    resolved_user = user_id or _resolve_default_user_id(conn)
+    if resolved_user is None:
+        return slack_error("user_not_found")
+
+    emoji_name = name.strip().strip(":")
+    existing = conn.execute(
+        """
+        SELECT 1 FROM slack_reactions
+        WHERE channel_id = ? AND message_ts = ? AND user_id = ? AND name = ?
+        LIMIT 1
+        """,
+        (channel, timestamp, resolved_user, emoji_name),
+    ).fetchone()
+    if existing is not None:
+        return slack_error("already_reacted")
+
+    created_at = int(float(generate_slack_ts()))
+    conn.execute(
+        """
+        INSERT INTO slack_reactions (channel_id, message_ts, user_id, name, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (channel, timestamp, resolved_user, emoji_name, created_at),
+    )
+    conn.commit()
+    return slack_ok()
 
 
 class SlackTwin(BaseTwin):
@@ -242,8 +517,8 @@ class SlackTwin(BaseTwin):
             conn.execute(
                 """
                 INSERT OR REPLACE INTO slack_files
-                    (id, team_id, user_id, channel_id, name, title,
-                     mimetype, filetype, size_bytes, url_private, created_at)
+                    (id, team_id, user_id, channel_id, name, title, mimetype, filetype,
+                     size_bytes, url_private, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
@@ -276,16 +551,19 @@ class SlackTwin(BaseTwin):
     def build_router(self, get_conn: Callable[[], sqlite3.Connection]) -> APIRouter:
         router = APIRouter(tags=["slack"])
 
+        async def _read_params(request: Request) -> dict[str, Any]:
+            raw = await request.body()
+            return parse_slack_params(
+                method=request.method,
+                content_type=request.headers.get("content-type", ""),
+                raw_body=raw,
+                query_params=request.query_params,
+            )
+
         @router.post("/api/api.test")
         async def api_test(request: Request) -> JSONResponse:
-            raw = await request.body()
             try:
-                args = parse_slack_params(
-                    method=request.method,
-                    content_type=request.headers.get("content-type", ""),
-                    raw_body=raw,
-                    query_params=request.query_params,
-                )
+                args = await _read_params(request)
             except SlackAPIError as exc:
                 return JSONResponse(exc.to_payload())
             error = args.get("error")
@@ -301,6 +579,87 @@ class SlackTwin(BaseTwin):
                 return JSONResponse(slack_error("invalid_auth"))
             return JSONResponse(identity)
 
+        @router.post("/api/conversations.list")
+        @router.get("/api/conversations.list", include_in_schema=False)
+        async def conversations_list(request: Request) -> JSONResponse:
+            try:
+                args = await _read_params(request)
+                payload = _list_channels(
+                    get_conn(),
+                    exclude_archived=_parse_bool(args.get("exclude_archived"), default=False),
+                    types=_optional_str(args.get("types")),
+                    cursor=_optional_str(args.get("cursor")),
+                    limit=args.get("limit"),
+                )
+            except SlackAPIError as exc:
+                return JSONResponse(exc.to_payload())
+            return JSONResponse(payload)
+
+        @router.post("/api/conversations.history")
+        @router.get("/api/conversations.history", include_in_schema=False)
+        async def conversations_history(request: Request) -> JSONResponse:
+            try:
+                args = await _read_params(request)
+                payload = _get_history(
+                    get_conn(),
+                    channel=_optional_str(args.get("channel")),
+                    cursor=_optional_str(args.get("cursor")),
+                    limit=args.get("limit"),
+                    oldest=_optional_str(args.get("oldest")),
+                    latest=_optional_str(args.get("latest")),
+                )
+            except SlackAPIError as exc:
+                return JSONResponse(exc.to_payload())
+            return JSONResponse(payload)
+
+        @router.post("/api/conversations.replies")
+        @router.get("/api/conversations.replies", include_in_schema=False)
+        async def conversations_replies(request: Request) -> JSONResponse:
+            try:
+                args = await _read_params(request)
+                payload = _get_replies(
+                    get_conn(),
+                    channel=_optional_str(args.get("channel")),
+                    ts=_optional_str(args.get("ts")),
+                    cursor=_optional_str(args.get("cursor")),
+                    limit=args.get("limit"),
+                )
+            except SlackAPIError as exc:
+                return JSONResponse(exc.to_payload())
+            return JSONResponse(payload)
+
+        @router.post("/api/chat.postMessage")
+        async def chat_post_message(request: Request) -> JSONResponse:
+            try:
+                args = await _read_params(request)
+                payload = _post_message(
+                    get_conn(),
+                    channel=_optional_str(args.get("channel")),
+                    text=_optional_str(args.get("text")),
+                    thread_ts=_optional_str(args.get("thread_ts")),
+                    user_id=_optional_str(args.get("user") or args.get("user_id")),
+                    blocks=args.get("blocks"),
+                    attachments=args.get("attachments"),
+                )
+            except SlackAPIError as exc:
+                return JSONResponse(exc.to_payload())
+            return JSONResponse(payload)
+
+        @router.post("/api/reactions.add")
+        async def reactions_add(request: Request) -> JSONResponse:
+            try:
+                args = await _read_params(request)
+                payload = _add_reaction(
+                    get_conn(),
+                    channel=_optional_str(args.get("channel")),
+                    timestamp=_optional_str(args.get("timestamp")),
+                    name=_optional_str(args.get("name")),
+                    user_id=_optional_str(args.get("user") or args.get("user_id")),
+                )
+            except SlackAPIError as exc:
+                return JSONResponse(exc.to_payload())
+            return JSONResponse(payload)
+
         return router
 
     def mcp_tools(self) -> list[MCPToolSpec]:
@@ -308,8 +667,69 @@ class SlackTwin(BaseTwin):
             conn: sqlite3.Connection,
             arguments: dict[str, Any],
         ) -> dict[str, Any]:
-            exclude_archived = bool(arguments.get("exclude_archived", False))
-            return _list_channels(conn, exclude_archived=exclude_archived)
+            return _list_channels(
+                conn,
+                exclude_archived=_parse_bool(arguments.get("exclude_archived"), default=False),
+                types=_optional_str(arguments.get("types")),
+                cursor=_optional_str(arguments.get("cursor")),
+                limit=arguments.get("limit"),
+            )
+
+        async def handle_post_message(
+            conn: sqlite3.Connection,
+            arguments: dict[str, Any],
+        ) -> dict[str, Any]:
+            return _post_message(
+                conn,
+                channel=_optional_str(arguments.get("channel")),
+                text=_optional_str(arguments.get("text")),
+                thread_ts=_optional_str(arguments.get("thread_ts")),
+                user_id=_optional_str(arguments.get("user_id")),
+                blocks=arguments.get("blocks"),
+                attachments=arguments.get("attachments"),
+            )
+
+        async def handle_get_history(
+            conn: sqlite3.Connection,
+            arguments: dict[str, Any],
+        ) -> dict[str, Any]:
+            return _get_history(
+                conn,
+                channel=_optional_str(arguments.get("channel")),
+                cursor=_optional_str(arguments.get("cursor")),
+                limit=arguments.get("limit"),
+                oldest=_optional_str(arguments.get("oldest")),
+                latest=_optional_str(arguments.get("latest")),
+            )
+
+        async def handle_reply_thread(
+            conn: sqlite3.Connection,
+            arguments: dict[str, Any],
+        ) -> dict[str, Any]:
+            thread_ts = _optional_str(arguments.get("thread_ts"))
+            if thread_ts is None:
+                return slack_error("thread_not_found")
+            return _post_message(
+                conn,
+                channel=_optional_str(arguments.get("channel")),
+                text=_optional_str(arguments.get("text")),
+                thread_ts=thread_ts,
+                user_id=_optional_str(arguments.get("user_id")),
+                blocks=arguments.get("blocks"),
+                attachments=arguments.get("attachments"),
+            )
+
+        async def handle_add_reaction(
+            conn: sqlite3.Connection,
+            arguments: dict[str, Any],
+        ) -> dict[str, Any]:
+            return _add_reaction(
+                conn,
+                channel=_optional_str(arguments.get("channel")),
+                timestamp=_optional_str(arguments.get("timestamp")),
+                name=_optional_str(arguments.get("name")),
+                user_id=_optional_str(arguments.get("user_id")),
+            )
 
         return [
             MCPToolSpec(
@@ -321,13 +741,161 @@ class SlackTwin(BaseTwin):
                         "exclude_archived": {
                             "type": "boolean",
                             "description": "When true, omit archived channels.",
-                        }
+                        },
+                        "types": {
+                            "type": "string",
+                            "description": "Comma-separated channel types to include.",
+                        },
+                        "cursor": {
+                            "type": "string",
+                            "description": "Pagination cursor from a previous response.",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of channels to return.",
+                        },
                     },
                     "additionalProperties": False,
                 },
                 handler=handle_list_channels,
                 mutates_state=False,
-            )
+            ),
+            MCPToolSpec(
+                name="slack_post_message",
+                description="Post a message to a Slack channel in the twin SQLite database.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "channel": {
+                            "type": "string",
+                            "description": "Target Slack channel ID.",
+                        },
+                        "text": {
+                            "type": "string",
+                            "description": "Message text to post.",
+                        },
+                        "thread_ts": {
+                            "type": "string",
+                            "description": "Optional parent message timestamp for a thread reply.",
+                        },
+                        "user_id": {
+                            "type": "string",
+                            "description": "Optional Slack user ID authoring the message.",
+                        },
+                        "blocks": {
+                            "type": "array",
+                            "description": "Optional Block Kit layout blocks.",
+                        },
+                        "attachments": {
+                            "type": "array",
+                            "description": "Optional legacy message attachments.",
+                        },
+                    },
+                    "required": ["channel", "text"],
+                    "additionalProperties": False,
+                },
+                handler=handle_post_message,
+                mutates_state=True,
+            ),
+            MCPToolSpec(
+                name="slack_get_history",
+                description="Fetch message history for a Slack channel from SQLite.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "channel": {
+                            "type": "string",
+                            "description": "Target Slack channel ID.",
+                        },
+                        "cursor": {
+                            "type": "string",
+                            "description": "Pagination cursor from a previous response.",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of messages to return.",
+                        },
+                        "oldest": {
+                            "type": "string",
+                            "description": "Start of time range (inclusive Slack ts).",
+                        },
+                        "latest": {
+                            "type": "string",
+                            "description": "End of time range (inclusive Slack ts).",
+                        },
+                    },
+                    "required": ["channel"],
+                    "additionalProperties": False,
+                },
+                handler=handle_get_history,
+                mutates_state=False,
+            ),
+            MCPToolSpec(
+                name="slack_reply_thread",
+                description="Reply to an existing Slack message thread in SQLite.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "channel": {
+                            "type": "string",
+                            "description": "Target Slack channel ID.",
+                        },
+                        "thread_ts": {
+                            "type": "string",
+                            "description": "Timestamp of the parent thread message.",
+                        },
+                        "text": {
+                            "type": "string",
+                            "description": "Reply text.",
+                        },
+                        "user_id": {
+                            "type": "string",
+                            "description": "Optional Slack user ID authoring the reply.",
+                        },
+                        "blocks": {
+                            "type": "array",
+                            "description": "Optional Block Kit layout blocks.",
+                        },
+                        "attachments": {
+                            "type": "array",
+                            "description": "Optional legacy message attachments.",
+                        },
+                    },
+                    "required": ["channel", "thread_ts", "text"],
+                    "additionalProperties": False,
+                },
+                handler=handle_reply_thread,
+                mutates_state=True,
+            ),
+            MCPToolSpec(
+                name="slack_add_reaction",
+                description="Add an emoji reaction to a Slack message in SQLite.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "channel": {
+                            "type": "string",
+                            "description": "Target Slack channel ID.",
+                        },
+                        "timestamp": {
+                            "type": "string",
+                            "description": "Timestamp of the target message.",
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "Emoji reaction name (without colons).",
+                        },
+                        "user_id": {
+                            "type": "string",
+                            "description": "Optional Slack user ID adding the reaction.",
+                        },
+                    },
+                    "required": ["channel", "timestamp", "name"],
+                    "additionalProperties": False,
+                },
+                handler=handle_add_reaction,
+                mutates_state=True,
+            ),
         ]
 
 
